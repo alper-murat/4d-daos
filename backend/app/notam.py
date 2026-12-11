@@ -88,13 +88,26 @@ def build_digital_notam(sim: SimulationResponse) -> NotamResponse:
         else "REFERENCE MONTE CARLO, NO SURROGATE ERROR"
     )
 
+    position = _format_position(sim.scenario.breakup_lat, sim.scenario.breakup_lon)
+    rw = sim.reentry_window
+    if rw is not None and rw.half_width_min > 0.0:
+        event_lines = [
+            f"E) UNCONTROLLED REENTRY OF SPACE OBJECT, NOMINAL BREAKUP NEAR {position}.",
+            f"   BREAKUP WINDOW T+00 TO T+{rw.closes_min:02.0f}M (+/-{rw.half_width_min:.0f} MIN, "
+            f"PREDICTED {rw.lead_min:.0f} MIN AHEAD), "
+            f"+/-{rw.along_track_km:,.0f} KM ALONG TRACK {sim.scenario.heading_deg:03.0f} DEG TRUE.",
+        ]
+    elif rw is not None:
+        event_lines = [f"E) UNCONTROLLED REENTRY OF SPACE OBJECT, BREAKUP OBSERVED NEAR {position}."]
+    else:
+        event_lines = [f"E) SPACE LAUNCH BREAKUP EVENT NEAR {position}."]
+
     notam_text = "\n".join(
         [
             f"A) {sim.scenario.fir_codes}",
             f"B) {t_start}  C) {t_end} EST",
             "D) DEBRIS HAZARD AREA, CLOSED BY FL BAND AND TIME (ADVISORY ONLY)",
-            "E) SPACE LAUNCH/REENTRY BREAKUP EVENT NEAR "
-            f"{_format_position(sim.scenario.breakup_lat, sim.scenario.breakup_lon)}.",
+            *event_lines,
             "   BAND RELEASE SCHEDULE (HIGHEST BANDS REOPEN FIRST):",
             *band_lines,
             f"   PEAK AIRCRAFT IMPACT RISK PC {sim.economics.max_aircraft_risk_pc:.2E} "

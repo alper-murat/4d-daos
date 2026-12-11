@@ -79,7 +79,7 @@ def test_both_scenarios_and_economics_guarantees() -> None:
                 json={
                     "scenario_id": scenario_id,
                     "engine": engine,
-                    "breakup_alt_km": 68.0 if scenario_id == "caribbean_breakup" else 72.0,
+                    "breakup_alt_km": 68.0 if scenario_id == "caribbean_breakup" else 78.0,
                 },
             )
             assert resp.status_code == 200
@@ -117,7 +117,7 @@ def test_notam_and_scenarios_endpoints() -> None:
 
     notam = client.post(
         "/api/notam",
-        json={"scenario_id": "iberian_reentry", "engine": "surrogate", "breakup_alt_km": 72.0},
+        json={"scenario_id": "iberian_reentry", "engine": "surrogate", "breakup_alt_km": 78.0},
     )
     assert notam.status_code == 200
     body = notam.json()
@@ -608,3 +608,102 @@ def test_lost_sensors_widen_the_routed_volumes() -> None:
     assert area(lost) > area(locked)
     # Routing runs against these same volumes, so the target still holds
     assert lost["economics"]["risk_compliant"] is True
+
+
+# --- Uncontrolled reentry: orbital entry, burn-up and the reentry window ---------------
+
+from app.physics import EARTH_RADIUS_M, GRAVITY_MS2, effective_gravity  # noqa: E402
+
+
+def _along_track_extent_km(sim: dict) -> tuple[float, float]:
+    """Min/max distance of every hazard-slice vertex along the vehicle heading."""
+    s = sim["scenario"]
+    h = math.radians(s["heading_deg"])
+    lo, hi = math.inf, -math.inf
+    for sl in sim["hazard_slices"]:
+        pts = np.array(sl["polygon_lonlat"], dtype=np.float64)
+        xk, yk = lonlat_to_local_km(pts[:, 0], pts[:, 1], s["breakup_lat"], s["breakup_lon"])
+        along = xk * math.sin(h) + yk * math.cos(h)
+        lo, hi = min(lo, float(along.min())), max(hi, float(along.max()))
+    return lo, hi
+
+
+def test_effective_gravity_vanishes_at_orbital_speed() -> None:
+    z = np.array([78_000.0])
+    v_orbit_sq = GRAVITY_MS2 * (EARTH_RADIUS_M + z)
+    assert abs(effective_gravity(v_orbit_sq, z)[0]) < 1e-9
+    # A launch breakup at ~2 km/s keeps ~94% of g; nothing moving keeps all of it
+    assert 0.9 * GRAVITY_MS2 < effective_gravity(np.array([2000.0**2]), z)[0] < 0.95 * GRAVITY_MS2
+    assert effective_gravity(np.array([0.0]), z)[0] == GRAVITY_MS2
+
+
+def test_reentry_is_orbital_and_runs_monte_carlo() -> None:
+    sim = client.post(
+        "/api/simulate", json={"scenario_id": "iberian_reentry", "engine": "surrogate", "breakup_alt_km": 78.0}
+    ).json()
+    s, m, w = sim["scenario"], sim["engine_metrics"], sim["reentry_window"]
+    assert s["event_type"] == "reentry" and s["initial_speed_ms"] > 7000.0
+    # The surrogate is trained on launch breakups only, so a reentry says why it ran MC
+    assert m["engine_used"] == "monte_carlo" and "reentries" in m["engine_note"]
+    # Default plan: predicted 15 min ahead -> +/-3 min, ~7.3 km/s along the ground track
+    assert w["lead_min"] == 15.0 and w["half_width_min"] == 3.0
+    assert 7.0 < w["ground_speed_kms"] < 7.5
+    assert math.isclose(w["along_track_km"], w["ground_speed_kms"] * 180.0, rel_tol=0.01)
+    assert len(w["track_lonlat"]) == 3
+    assert sim["economics"]["risk_compliant"] is True
+    # Launch scenarios carry no reentry window
+    car = client.post("/api/simulate", json={"scenario_id": "caribbean_breakup"}).json()
+    assert car["reentry_window"] is None and car["scenario"]["event_type"] == "launch_anomaly"
+
+
+def test_reentry_window_widens_the_hazard_along_track_and_in_time() -> None:
+    def run(lead: float) -> dict:
+        return client.post(
+            "/api/simulate",
+            json={"scenario_id": "iberian_reentry", "engine": "monte_carlo", "breakup_alt_km": 78.0, "reentry_lead_min": lead},
+        ).json()
+
+    seen, near, far = run(0.0), run(5.0), run(30.0)
+    assert seen["reentry_window"]["half_width_min"] == 0.0
+    assert far["reentry_window"]["half_width_min"] == 6.0
+    lo0, hi0 = _along_track_extent_km(seen)
+    lo30, hi30 = _along_track_extent_km(far)
+    # Near orbital speed the curved Earth falls away under the debris, so dense pieces
+    # land well over 1,000 km downrange (~1,760 km here; ~780 km with flat-Earth gravity)
+    assert hi0 > 1200.0
+    # +/-6 min at ~7.3 km/s is +/-2,600 km of track: the hazard has to cover most of it
+    span_gain = (hi30 - lo30) - (hi0 - lo0)
+    assert span_gain > 0.6 * 2.0 * far["reentry_window"]["along_track_km"]
+    # Wider window: bigger static closure, later last reopening, and still compliant
+    areas = [d["economics"]["static_area_km2"] for d in (seen, near, far)]
+    assert areas[0] < areas[1] < areas[2]
+    last = lambda d: max(b["reopen_min"] for b in d["band_reopen_schedule"])  # noqa: E731
+    assert last(far) > last(seen)
+    for d in (seen, near, far):
+        assert d["economics"]["risk_compliant"] is True
+        assert d["economics"]["volume_hours_saved_pct"] > 50.0
+
+
+def test_reentry_fragments_wait_for_breakup_and_light_ones_burn_up() -> None:
+    scen = SCENARIOS["iberian_reentry"]
+    phys = run_monte_carlo_dispersion(
+        scen, scen.cached_wind, breakup_alt_km=78.0, num_fragments=1500, release_window_min=6.0
+    )
+    # T+0 is the earliest possible breakup: almost nothing has broken up yet
+    assert len(phys.particle_frames[0].points) <= 3
+    assert int(phys.frames[0].hazardous.sum()) <= 3
+    # Ultra-light skin and tiles never survive an orbital reentry in this model
+    for frame in phys.frames:
+        assert not np.any(frame.hazardous & (frame.mass_class == 3))
+    # Without a window (breakup observed) everything starts together at T+0
+    seen = run_monte_carlo_dispersion(scen, scen.cached_wind, breakup_alt_km=78.0, num_fragments=1500)
+    assert len(seen.particle_frames[0].points) > 20
+
+
+def test_reentry_notam_states_the_window() -> None:
+    body = client.post(
+        "/api/notam",
+        json={"scenario_id": "iberian_reentry", "engine": "monte_carlo", "breakup_alt_km": 78.0, "reentry_lead_min": 30},
+    ).json()
+    assert "UNCONTROLLED REENTRY" in body["notam_text"]
+    assert "BREAKUP WINDOW T+00 TO T+12M (+/-6 MIN, PREDICTED 30 MIN AHEAD)" in body["notam_text"]

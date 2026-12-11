@@ -1583,6 +1583,75 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       );
     }
 
+    // 7b. Reentry window: the stretch of ground track where the breakup can happen.
+    // Lavender so it does not read as a reroute (amber) or a closure (red), and drawn
+    // over the hazard volumes, which would otherwise hide the part of the track inside them.
+    const rw = sim.reentry_window;
+    if (rw && rw.half_width_min > 0 && rw.track_lonlat.length === 3) {
+      const trackPts = rw.track_lonlat.map(
+        ([lon, lat]) => [lon, lat, 600 * verticalScale] as [number, number, number]
+      );
+      const [, nominal, latest] = trackPts;
+      const onTop = { depthCompare: "always" as const };
+      // deck.gl's default font atlas is ASCII only
+      const windowLabel = `Breakup window T+0 to T+${Math.round(rw.closes_min)} min, +/-${Math.round(
+        rw.along_track_km
+      ).toLocaleString("en-US")} km`;
+      layers.push(
+        new PathLayer<[number, number, number][]>({
+          id: "reentry-window-corridor",
+          data: [trackPts],
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [196, 181, 253, 40],
+          getWidth: 14,
+          capRounded: true,
+          parameters: onTop,
+        }),
+        new PathLayer<[number, number, number][]>({
+          id: "reentry-window-track",
+          data: [trackPts],
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [196, 181, 253, 235],
+          getWidth: 2.5,
+          parameters: onTop,
+        }),
+        new ScatterplotLayer<[number, number, number]>({
+          id: "reentry-window-ends",
+          data: [trackPts[0], latest],
+          pickable: false,
+          radiusUnits: "pixels",
+          getPosition: (d) => d,
+          getRadius: 5,
+          getFillColor: [196, 181, 253, 240],
+          parameters: onTop,
+        }),
+        new TextLayer<{ position: [number, number, number]; text: string }>({
+          id: "reentry-window-label",
+          // Under the breakup marker: the window ends are often off-screen
+          data: [{ position: nominal, text: windowLabel }],
+          pickable: false,
+          getPosition: (d) => d.position,
+          getText: (d) => d.text,
+          getSize: 11,
+          getColor: [236, 236, 238, 235],
+          // Extends right of the marker, away from the left-hand panel
+          getTextAnchor: "start",
+          getPixelOffset: [12, 20],
+          fontFamily: "Inter, system-ui, sans-serif",
+          background: true,
+          getBackgroundColor: [17, 18, 21, 215],
+          getBorderColor: [196, 181, 253, 160],
+          getBorderWidth: 1,
+          backgroundPadding: [5, 3],
+          parameters: onTop,
+        })
+      );
+    }
+
     // 8. 60fps Multi-Layer Atmospheric Re-Entry Meteors, Curved Plasma Wakes & Sparks
     const interpolatedMeteors = interpolateDebrisParticles(
       sim.debris_frames,

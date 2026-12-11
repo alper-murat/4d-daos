@@ -57,6 +57,37 @@ def atmospheric_density(alt_m: np.ndarray) -> np.ndarray:
     return np.exp(log_rho)
 
 
+def effective_gravity(horizontal_speed_sq: np.ndarray, alt_m: np.ndarray) -> np.ndarray:
+    """Downward acceleration in the local level frame: gravity minus the centripetal term.
+
+    x/y are distances along the Earth's surface and z is altitude above it, so a body
+    moving horizontally at v "falls" around the curved Earth at v^2 / (R + z). Small at
+    launch-breakup speeds (~2 km/s: ~6% of g), but at orbital speed (~7.9 km/s) it cancels
+    gravity, which is why a decaying object stays high for minutes before it comes down.
+    """
+    return GRAVITY_MS2 - horizontal_speed_sq / (EARTH_RADIUS_M + np.maximum(alt_m, 0.0))
+
+
+def ground_speed_ms(horizontal_speed_ms: float, alt_m: float) -> float:
+    """Speed of the sub-vehicle point along the ground track."""
+    return horizontal_speed_ms * EARTH_RADIUS_M / (EARTH_RADIUS_M + alt_m)
+
+
+def _sample_release_offsets_s(
+    rng: np.random.Generator, n: int, half_width_s: float
+) -> np.ndarray:
+    """Breakup-time offsets from nominal, normal with sigma = half-width / 2, cut at +/- half-width."""
+    if half_width_s <= 0.0:
+        return np.zeros(n, dtype=np.float64)
+    sigma = 0.5 * half_width_s
+    out = rng.normal(0.0, sigma, size=n)
+    bad = np.abs(out) > half_width_s
+    while np.any(bad):
+        out[bad] = rng.normal(0.0, sigma, size=int(bad.sum()))
+        bad = np.abs(out) > half_width_s
+    return out
+
+
 def _deterministic_seed(
     scenario_id: str,
     wind_speed_multiplier: float,
@@ -64,11 +95,14 @@ def _deterministic_seed(
     breakup_alt_km: float,
     uncertainty_scale: float,
     num_fragments: int,
+    release_window_min: float = 0.0,
 ) -> int:
     key = (
         f"{scenario_id}|{wind_speed_multiplier:.4f}|{wind_dir_offset_deg:.2f}|"
         f"{breakup_alt_km:.2f}|{uncertainty_scale:.3f}|{num_fragments}"
     )
+    if release_window_min > 0.0:
+        key += f"|w{release_window_min:.3f}"
     digest = hashlib.sha256(key.encode("utf-8")).digest()
     return int.from_bytes(digest[:8], "little") % (2**31 - 1)
 
@@ -126,10 +160,20 @@ def run_monte_carlo_dispersion(
     uncertainty_scale: float = 1.0,
     num_fragments: int = 2400,
     seed_override: int | None = None,
+    release_window_min: float = 0.0,
 ) -> PhysicsRunResult:
-    """Vectorized 3-DOF ballistic + atmospheric wind-drift debris dispersion simulator."""
+    """Vectorized 3-DOF ballistic + atmospheric wind-drift debris dispersion simulator.
+
+    release_window_min > 0 models a reentry whose breakup time is only known to
+    nominal +/- release_window_min. Each fragment gets its own breakup time in that
+    window, normal around nominal, and starts that much further along the ground track.
+    T+0 is the earliest possible breakup, so the nominal breakup is at T+release_window_min.
+    Each fragment still stands for one real fragment: the window spreads one event's
+    fragments over the places and times it can happen, which is what the risk integrates.
+    """
     summary = scenario.summary
     alt0_km = breakup_alt_km if breakup_alt_km is not None else summary.default_breakup_alt_km
+    window_s = max(0.0, release_window_min) * 60.0
     seed = (
         seed_override
         if seed_override is not None
@@ -140,6 +184,7 @@ def run_monte_carlo_dispersion(
             alt0_km,
             uncertainty_scale,
             num_fragments,
+            release_window_min,
         )
     )
     rng = np.random.default_rng(seed)
@@ -190,6 +235,11 @@ def run_monte_carlo_dispersion(
     mass_kg[m3] = rng.uniform(0.02, 0.25, size=m3.sum())
     dv_sigma[m3] = 230.0
 
+    # Fragments that burn up never reach airspace: they stay in the arrays (so the random
+    # draws below don't depend on the survival table) but are never hazardous or drawn.
+    survival = np.asarray(scenario.survival_by_class, dtype=np.float64)
+    survives = rng.random(num_fragments) < survival[mass_class]
+
     # Initial state in local tangent meters (x=East, y=North, z=Altitude)
     heading_rad = math.radians(summary.heading_deg)
     vx0 = summary.initial_speed_ms * math.sin(heading_rad)
@@ -213,6 +263,16 @@ def run_monte_carlo_dispersion(
     wind_err_u = rng.normal(0.0, 6.5 * uncertainty_scale, size=num_fragments)
     wind_err_v = rng.normal(0.0, 6.5 * uncertainty_scale, size=num_fragments)
 
+    # Reentry window: breakup dt seconds after nominal happens dt * ground speed further
+    # along the track. Fragments wait, inactive, until their own breakup time.
+    release_offset_s = _sample_release_offsets_s(rng, num_fragments, window_s)
+    release_time_s = window_s + release_offset_s
+    if window_s > 0.0:
+        track_m = ground_speed_ms(summary.initial_speed_ms, alt0_km * 1000.0) * release_offset_s
+        x += track_m * math.sin(heading_rad)
+        y += track_m * math.cos(heading_rad)
+    released = release_time_s <= 0.0
+
     # Downsampled particle indices for smooth 3D UI visualization (~210 fragments)
     vis_count = min(210, num_fragments)
     vis_idx = np.linspace(0, num_fragments - 1, vis_count, dtype=np.int32)
@@ -230,7 +290,7 @@ def run_monte_carlo_dispersion(
         # Aircraft collision kinetic energy includes typical cruise velocity (235 m/s)
         v_rel_sq = vx * vx + vy * vy + vz * vz + AIRCRAFT_TYPICAL_SPEED_MS**2
         ek_j = 0.5 * mass_kg * v_rel_sq
-        hazardous = (z > 0.0) & (ek_j > 15.0) & (mass_kg > 0.001)
+        hazardous = (z > 0.0) & (ek_j > 15.0) & (mass_kg > 0.001) & survives & released
 
         frames.append(
             SimulationFrameData(
@@ -247,7 +307,7 @@ def run_monte_carlo_dispersion(
         )
 
         # Airborne particles for 3D render
-        vis_airborne = z[vis_idx] > 20.0
+        vis_airborne = (z[vis_idx] > 20.0) & survives[vis_idx] & released[vis_idx]
         idx_active = vis_idx[vis_airborne]
         pts = [
             [
@@ -263,10 +323,14 @@ def run_monte_carlo_dispersion(
     _record_frame(0)
 
     for step in range(1, steps_total + 1):
-        airborne = z > 0.0
+        if window_s > 0.0:
+            # Breakup happens at the start of a step; integrate from there on
+            released = release_time_s <= (step - 1) * DT_S
+        airborne = (z > 0.0) & released
         if np.any(airborne):
             z_a = z[airborne]
             rho = atmospheric_density(z_a)
+            g_eff = effective_gravity(vx[airborne] ** 2 + vy[airborne] ** 2, z_a)
             wu, wv = _interpolate_wind(z_a, wind_alts, wind_u, wind_v)
             wu = wu + wind_err_u[airborne]
             wv = wv + wind_err_v[airborne]
@@ -282,7 +346,7 @@ def run_monte_carlo_dispersion(
 
             vx_new = wu + v_rx * damp
             vy_new = wv + v_ry * damp
-            vz_new = (v_rz - GRAVITY_MS2 * DT_S) * damp
+            vz_new = (v_rz - g_eff * DT_S) * damp
 
             x[airborne] += 0.5 * (vx[airborne] + vx_new) * DT_S
             y[airborne] += 0.5 * (vy[airborne] + vy_new) * DT_S

@@ -28,6 +28,8 @@ export interface SimulationRequest {
   custom_breakup_lon?: number;
   custom_heading_deg?: number;
   sensors?: SensorLocks;
+  /** Reentry scenarios: minutes before predicted reentry the plan is made (window = ±20%). */
+  reentry_lead_min?: number;
 }
 
 export interface WindLayer {
@@ -158,6 +160,21 @@ export interface ScenarioSummary {
   initial_speed_ms: number;
   initial_vz_ms: number;
   map_view: MapViewConfig;
+  event_type: "launch_anomaly" | "reentry";
+}
+
+export interface ReentryWindow {
+  lead_min: number;
+  /** Breakup at nominal ± this; T+0 is the earliest possible breakup. */
+  half_width_min: number;
+  opens_min: number;
+  nominal_min: number;
+  closes_min: number;
+  /** Breakup point is nominal ± this distance along the ground track. */
+  along_track_km: number;
+  ground_speed_kms: number;
+  /** [earliest, nominal, latest] possible breakup points as [lon, lat, alt_m]. */
+  track_lonlat: [number, number, number][];
 }
 
 export interface SimulationResponse {
@@ -171,6 +188,7 @@ export interface SimulationResponse {
   economics: EconomicsSummary;
   engine_metrics: EngineMetrics;
   wind_profile: WindLayer[];
+  reentry_window: ReentryWindow | null;
 }
 
 export interface NotamResponse {

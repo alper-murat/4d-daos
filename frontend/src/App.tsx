@@ -72,6 +72,14 @@ const DEFAULT_REQUEST: SimulationRequest = {
   use_live_flights: false,
   num_fragments: 2400,
   sensors: ALL_SENSORS_LOCKED,
+  reentry_lead_min: 15,
+};
+
+/** Default breakup altitude per scenario: launch breakups lower, orbital reentry ~78 km. */
+const DEFAULT_BREAKUP_ALT_KM: Record<string, number> = {
+  caribbean_breakup: 68.0,
+  cape_canaveral_abort: 62.0,
+  iberian_reentry: 78.0,
 };
 
 const DEMO_STEPS = [
@@ -404,12 +412,7 @@ export const App: React.FC = () => {
       custom_breakup_lat: undefined,
       custom_breakup_lon: undefined,
       custom_heading_deg: undefined,
-      breakup_alt_km:
-        scenarioId === "caribbean_breakup"
-          ? 68.0
-          : scenarioId === "cape_canaveral_abort"
-          ? 62.0
-          : 72.0,
+      breakup_alt_km: DEFAULT_BREAKUP_ALT_KM[scenarioId] ?? 68.0,
     }));
   }, []);
 
@@ -440,7 +443,7 @@ export const App: React.FC = () => {
         ...DEFAULT_REQUEST,
         scenario_id:
           prev.scenario_id === "custom_global" ? "caribbean_breakup" : prev.scenario_id,
-        breakup_alt_km: prev.scenario_id === "iberian_reentry" ? 72.0 : 68.0,
+        breakup_alt_km: DEFAULT_BREAKUP_ALT_KM[prev.scenario_id] ?? 68.0,
       }));
       setIsPlaying(true);
       return;

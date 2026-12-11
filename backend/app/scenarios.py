@@ -45,6 +45,19 @@ class ScenarioDefinition:
     summary: ScenarioSummary
     cached_wind: list[WindLayer]
     flights: list[FlightSeed]
+    # Fraction of each fragment mass class (heavy, medium, light, ultra-light) that survives
+    # to reach airspace. Launch breakups at ~2 km/s: all of it. An orbital reentry at
+    # ~7.4 km/s melts most light structure first (illustrative values, not a demise model).
+    survival_by_class: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
+
+
+# A reentry prediction made L minutes ahead is typically good to about +/-20% of L
+# (the usual rule of thumb for decaying objects), so the window shrinks as reentry nears.
+REENTRY_WINDOW_FRACTION = 0.2
+
+
+def reentry_half_width_min(lead_min: float) -> float:
+    return round(REENTRY_WINDOW_FRACTION * max(0.0, lead_min), 3)
 
 
 def _uv_from_speed_dir_from(speed_ms: float, dir_from_deg: float) -> tuple[float, float]:
@@ -452,14 +465,16 @@ SCENARIOS: dict[str, ScenarioDefinition] = {
         summary=ScenarioSummary(
             scenario_id="iberian_reentry",
             name="Iberian Peninsula · Uncontrolled Reentry",
-            subtitle="Spent upper-stage atmospheric breakup across Madrid–Barcelona–Balearic airways",
+            subtitle="Spent upper stage decaying from orbit over Madrid–Barcelona–Balearic airways; reentry time known only to a window",
             fir_codes="LECM (Madrid) / LECB (Barcelona) / LFFF",
             breakup_lat=40.65,
             breakup_lon=-3.20,
-            default_breakup_alt_km=72.0,
+            # Orbital decay: breakup near 78 km at ~7.4 km/s on a shallow (~1.2 deg) path
+            default_breakup_alt_km=78.0,
             heading_deg=64.0,
-            initial_speed_ms=2100.0,
-            initial_vz_ms=-190.0,
+            initial_speed_ms=7400.0,
+            initial_vz_ms=-155.0,
+            event_type="reentry",
             map_view=MapViewConfig(
                 latitude=41.2,
                 longitude=-0.8,
@@ -483,6 +498,7 @@ SCENARIOS: dict[str, ScenarioDefinition] = {
             ]
         ),
         flights=_build_flights_from_specs(_IBERIAN_FLIGHT_SPECS),
+        survival_by_class=(0.9, 0.5, 0.15, 0.0),
     ),
     "cape_canaveral_abort": ScenarioDefinition(
         summary=ScenarioSummary(
@@ -579,7 +595,7 @@ def build_rocket_trajectory(
     ux = math.sin(heading_rad)
     uy = math.cos(heading_rad)
 
-    is_ascent = s.scenario_id in ("caribbean_breakup", "cape_canaveral_abort")
+    is_ascent = s.event_type == "launch_anomaly"
     span_km = 240.0 if is_ascent else 290.0
     pts: list[list[float]] = []
     n_pts = 24

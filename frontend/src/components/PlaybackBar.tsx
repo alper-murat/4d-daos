@@ -32,24 +32,27 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   const mins = Math.floor(currentTimeMin);
   const secs = Math.floor((currentTimeMin - mins) * 60);
 
-  // Deduplicate milestone labels by reopen minute so chips never collide
   const milestones: { min: number; label: string; isOpen: boolean }[] = [
     { min: 0, label: "T+00", isOpen: currentTimeMin >= 0 },
   ];
-  const usedMinutes = new Set<number>([0]);
-  for (const band of sim?.band_reopen_schedule ?? []) {
-    if (band.first_active_min !== null && band.reopen_min > 0 && band.reopen_min < 60) {
-      const m = band.reopen_min;
-      if (usedMinutes.has(m)) continue;
-      usedMinutes.add(m);
-      const shortName = band.band_label.split("–")[0];
-      milestones.push({
-        min: m,
-        label: `${shortName} ${m}m`,
-        isOpen: currentTimeMin >= m,
-      });
-    }
+  // A chip is ~9 timeline-minutes wide: skip reopenings closer than that to the last chip
+  // (they still show in the band closures chart)
+  const MIN_CHIP_GAP_MIN = 9;
+  const reopenings = (sim?.band_reopen_schedule ?? [])
+    .filter((b) => b.first_active_min !== null && b.reopen_min > 0 && b.reopen_min < 60)
+    .sort((a, b) => a.reopen_min - b.reopen_min);
+  for (const band of reopenings) {
+    const m = band.reopen_min;
+    if (m - milestones[milestones.length - 1].min < MIN_CHIP_GAP_MIN) continue;
+    const shortName = band.band_label.split("–")[0];
+    milestones.push({
+      min: m,
+      label: `${shortName} ${m}m`,
+      isOpen: currentTimeMin >= m,
+    });
   }
+  // With a reentry window, T+0 is the earliest possible breakup, not the breakup itself
+  const hasWindow = (sim?.reentry_window?.half_width_min ?? 0) > 0;
 
   return (
     <div className="playback-bar glass-panel">
@@ -62,7 +65,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
 
       <div style={{ minWidth: 84 }}>
         <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-          Since breakup
+          {hasWindow ? "Since window opens" : "Since breakup"}
         </div>
         <div className="mono" style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text-primary)" }}>
           T+{String(mins).padStart(2, "0")}:{String(secs).padStart(2, "0")}

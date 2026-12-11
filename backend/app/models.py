@@ -28,6 +28,9 @@ class SimulationRequest(BaseModel):
     custom_heading_deg: float | None = Field(None, ge=0.0, le=360.0)
     # Omitted: uncertainty_scale is used as given. Present: fused into it (app/sensors.py).
     sensors: SensorLocks | None = None
+    # Reentry scenarios only: how long before the predicted reentry the plan is made.
+    # The reentry window is +/- REENTRY_WINDOW_FRACTION of it (0 = breakup already observed).
+    reentry_lead_min: float = Field(15.0, ge=0.0, le=30.0)
 
 
 class WindLayer(BaseModel):
@@ -158,6 +161,26 @@ class ScenarioSummary(BaseModel):
     initial_speed_ms: float
     initial_vz_ms: float
     map_view: MapViewConfig
+    # launch_anomaly: breakup at a known time and place (telemetry sees it happen).
+    # reentry: an object decaying from orbit, whose reentry time is only known to a window.
+    event_type: Literal["launch_anomaly", "reentry"] = "launch_anomaly"
+
+
+class ReentryWindow(BaseModel):
+    """When and where an uncontrolled reentry can break up, as planned for."""
+
+    lead_min: float
+    # Breakup time is nominal +/- half_width_min; T+0 is the earliest possible breakup
+    half_width_min: float
+    opens_min: float
+    nominal_min: float
+    closes_min: float
+    # Breakup point is nominal +/- along_track_km along the ground track (half_width_min
+    # at the vehicle's ground speed)
+    along_track_km: float
+    ground_speed_kms: float
+    # Possible breakup points: [earliest, nominal, latest] as [lon, lat, alt_m]
+    track_lonlat: list[list[float]]
 
 
 class SimulationResponse(BaseModel):
@@ -171,6 +194,7 @@ class SimulationResponse(BaseModel):
     economics: EconomicsSummary
     engine_metrics: EngineMetrics
     wind_profile: list[WindLayer]
+    reentry_window: ReentryWindow | None = None
 
 
 class NotamResponse(BaseModel):

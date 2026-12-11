@@ -41,10 +41,10 @@ interface TopCommandBarProps {
   onOpenHotkeys: () => void;
 }
 
-const SCENARIO_TABS: [ScenarioId, string][] = [
-  ["caribbean_breakup", "Caribbean"],
-  ["iberian_reentry", "Iberia"],
-  ["cape_canaveral_abort", "Cape"],
+const SCENARIO_TABS: [ScenarioId, string, string][] = [
+  ["caribbean_breakup", "Caribbean", "Launch anomaly: booster breakup over the Caribbean"],
+  ["iberian_reentry", "Iberia", "Uncontrolled reentry: decaying upper stage over Spain"],
+  ["cape_canaveral_abort", "Cape", "Launch anomaly: ascent abort off Cape Canaveral"],
 ];
 
 const VIEW_TABS: [ViewMode, string, string][] = [
@@ -103,11 +103,12 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
       <div className="cmd-zone">
         <span className="cmd-brand">4D-DAOS</span>
         <div className="segmented">
-          {SCENARIO_TABS.map(([id, label]) => (
+          {SCENARIO_TABS.map(([id, label, hint]) => (
             <button
               key={id}
               className={`seg ${scenarioId === id ? "on" : ""}`}
               onClick={() => onScenarioChange(id)}
+              title={hint}
             >
               {label}
             </button>

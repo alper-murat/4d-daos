@@ -45,6 +45,16 @@ const RISK_TARGETS: { val: number; label: string }[] = [
   { val: 1e-8, label: "10⁻⁸" },
 ];
 
+/** How far ahead the reentry is predicted; the window is ±20% of it (backend rule). */
+const REENTRY_LEADS: { lead: number; label: string; title: string }[] = [
+  { lead: 30, label: "30 min", title: "Plan made 30 min before predicted reentry (±6 min window)" },
+  { lead: 15, label: "15 min", title: "Plan made 15 min before predicted reentry (±3 min window)" },
+  { lead: 5, label: "5 min", title: "Plan made 5 min before predicted reentry (±1 min window)" },
+  { lead: 0, label: "Seen", title: "Breakup observed: time and place known" },
+];
+
+const fmtMin = (m: number) => (Number.isInteger(m) ? String(m) : m.toFixed(1));
+
 const Switch: React.FC<{ on: boolean; onChange: () => void; label: string }> = ({ on, onChange, label }) => (
   <button
     className={`switch ${on ? "on" : ""}`}
@@ -118,6 +128,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     request.custom_breakup_lon !== undefined;
 
   const setEngine = (engine: EngineMode) => onUpdateRequest({ engine });
+  const isReentry =
+    sim?.scenario.event_type === "reentry" || request.scenario_id === "iberian_reentry";
+  const reentryWindow = sim?.reentry_window ?? null;
 
   return (
     <aside className="left-rail glass-panel">
@@ -178,6 +191,40 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             )}
             {metrics?.engine_note && <p className="note warn">{metrics.engine_note}</p>}
           </section>
+
+          {isReentry && (
+            <section className="panel-section">
+              <div className="section-label">
+                <span>Reentry forecast</span>
+                {reentryWindow && (
+                  <span className="muted mono">
+                    {reentryWindow.half_width_min > 0 ? `±${fmtMin(reentryWindow.half_width_min)} min` : "observed"}
+                  </span>
+                )}
+              </div>
+              <div className="segmented full">
+                {REENTRY_LEADS.map((opt) => (
+                  <button
+                    key={opt.lead}
+                    className={`seg ${(request.reentry_lead_min ?? 15) === opt.lead ? "on" : ""}`}
+                    onClick={() => onUpdateRequest({ reentry_lead_min: opt.lead })}
+                    title={opt.title}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {reentryWindow && (
+                <div className="meta-line">
+                  <span>
+                    {reentryWindow.half_width_min > 0
+                      ? `Breakup T+0–${fmtMin(reentryWindow.closes_min)} min · ±${Math.round(reentryWindow.along_track_km).toLocaleString()} km of track`
+                      : "Breakup seen at T+0 · position known"}
+                  </span>
+                </div>
+              )}
+            </section>
+          )}
 
           <section className="panel-section">
             <div className="section-label">

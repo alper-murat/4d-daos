@@ -215,7 +215,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
       <section className="panel-section">
         <div className="section-label">
           <span>Band closures</span>
-          <span className="muted">minutes after breakup</span>
+          <span className="muted">{(sim?.reentry_window?.half_width_min ?? 0) > 0 ? "min after window opens" : "minutes after breakup"}</span>
         </div>
         {sim && <ReopenGanttChart schedule={sim.band_reopen_schedule} currentTimeMin={currentTimeMin} />}
       </section>

@@ -25,6 +25,7 @@ from .models import (
     EngineMetrics,
     GlobalPlanesResponse,
     NotamResponse,
+    ReentryWindow,
     ScenarioSummary,
     SimulationRequest,
     SimulationResponse,
@@ -33,17 +34,47 @@ from .models import (
     WindLayer,
 )
 from .notam import build_digital_notam
-from .physics import run_monte_carlo_dispersion
+from .physics import ground_speed_ms, local_km_to_lonlat, run_monte_carlo_dispersion
 from .sensors import fuse_uncertainty
 from .scenarios import (
     SCENARIOS,
+    ScenarioDefinition,
     build_custom_scenario,
     build_rocket_trajectory,
     fetch_live_opensky_flights,
     fetch_live_wind_at_coords,
     fetch_live_wind_profile,
     get_scenario,
+    reentry_half_width_min,
 )
+
+
+def build_reentry_window(
+    scenario: ScenarioDefinition, lead_min: float, breakup_alt_km: float
+) -> ReentryWindow:
+    """The reentry window planned for, and the stretch of ground track it covers."""
+    s = scenario.summary
+    half = reentry_half_width_min(lead_min)
+    v_g = ground_speed_ms(s.initial_speed_ms, breakup_alt_km * 1000.0)
+    half_km = v_g * half * 60.0 / 1000.0
+    heading = np.radians(s.heading_deg)
+    offsets = np.array([-half_km, 0.0, half_km])
+    lons, lats = local_km_to_lonlat(
+        offsets * np.sin(heading), offsets * np.cos(heading), s.breakup_lat, s.breakup_lon
+    )
+    return ReentryWindow(
+        lead_min=lead_min,
+        half_width_min=half,
+        opens_min=0.0,
+        nominal_min=half,
+        closes_min=round(2.0 * half, 3),
+        along_track_km=round(half_km, 1),
+        ground_speed_kms=round(v_g / 1000.0, 2),
+        track_lonlat=[
+            [round(float(lon), 4), round(float(lat), 4), round(breakup_alt_km * 1000.0, 1)]
+            for lon, lat in zip(lons, lats)
+        ],
+    )
 from .space_catalog import space_catalog_cache
 from .traffic import evaluate_traffic_and_economics
 
@@ -132,9 +163,19 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
 
     # The surrogate is heading- and location-invariant, so it serves every scenario and any
     # dropped pin, as long as the inputs (e.g. live winds) are inside its calibrated range.
+    is_reentry = scenario.summary.event_type == "reentry"
+    reentry_window = (
+        build_reentry_window(scenario, req.reentry_lead_min, req.breakup_alt_km)
+        if is_reentry
+        else None
+    )
     engine_note: str | None = None
     use_surrogate = False
-    if req.engine == "surrogate":
+    if req.engine == "surrogate" and is_reentry:
+        # Trained on launch breakups at a known time; an orbital reentry with a timing
+        # window is outside what its coverage was measured on
+        engine_note = "Ran Monte Carlo: the ML model covers launch breakups, not orbital reentries"
+    elif req.engine == "surrogate":
         reason = surrogate_engine.out_of_domain(
             scenario.summary,
             wind_profile,
@@ -190,6 +231,7 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
             breakup_alt_km=req.breakup_alt_km,
             uncertainty_scale=u_eff,
             num_fragments=mc_frags,
+            release_window_min=reentry_window.half_width_min if reentry_window else 0.0,
         )
         slices, static_poly, static_area_km2 = build_4d_hazard_slices(
             phys,
@@ -245,6 +287,7 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
         economics=economics,
         engine_metrics=engine_metrics,
         wind_profile=wind_profile,
+        reentry_window=reentry_window,
     )
 
 

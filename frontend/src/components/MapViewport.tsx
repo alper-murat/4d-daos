@@ -1,0 +1,2344 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import maplibregl from "maplibre-gl";
+import { MapboxOverlay } from "@deck.gl/mapbox";
+import { IconLayer, PathLayer, PolygonLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
+import { SimpleMeshLayer } from "@deck.gl/mesh-layers";
+import { JET_MESH } from "../utils/jetMesh";
+import {
+  buildGroundSwathCircle,
+  buildLaunchToOrbitArc,
+  buildOrbitRingSegments,
+  buildSpaceMotionTrail,
+  createGlobeVisibilityTester,
+  propagateSpaceObject,
+  screenOrbitalConjunctions,
+  SPACE_CATALOG,
+  type OrbitRingPath,
+  type PropagatedSpaceObject,
+  type SpaceObject,
+  type SpaceTrailSegment,
+} from "../utils/spaceOrbits";
+import {
+  GLOBAL_PLANE_ATLAS_URL,
+  GLOBAL_PLANE_MAPPING,
+} from "../utils/spaceIcons";
+import {
+  CONSTELLATION_MESH,
+  DEBRIS_MESH,
+  SATELLITE_MESH,
+  STATION_MESH,
+} from "../utils/spaceMesh";
+import {
+  buildCurvedMeteorWake,
+  buildSheddingSparks,
+  interpolateDebrisParticles,
+  METEOR_ICON_ATLAS_URL,
+  METEOR_ICON_MAPPING,
+  type MeteorFragment,
+} from "../utils/meteorGraphics";
+import type {
+  ConjunctionAlert,
+  FlightPathResult,
+  GlobalPlaneTuple,
+  HazardSlice,
+  SimulationResponse,
+  ViewMode,
+} from "../types";
+
+export type MapTheme = "satellite" | "topo" | "dark";
+
+const DARK_STYLE_URL =
+  "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
+
+function buildTerrainStyle(
+  theme: "satellite" | "topo",
+  terrainExaggeration: number
+): maplibregl.StyleSpecification {
+  const terrainTileUrl = `${window.location.origin}/api/terrain/{z}/{x}/{y}.png?v=2`;
+  const isSat = theme === "satellite";
+  const baseTiles = isSat
+    ? "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+    : "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}";
+
+  return {
+    version: 8,
+    sources: {
+      "esri-base": {
+        type: "raster",
+        tiles: [baseTiles],
+        tileSize: 256,
+        maxzoom: 17,
+        attribution: "Esri, Maxar, Earthstar Geographics",
+      },
+      "esri-labels": {
+        type: "raster",
+        tiles: [
+          "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        ],
+        tileSize: 256,
+        maxzoom: 17,
+      },
+      "terrain-dem": {
+        type: "raster-dem",
+        tiles: [terrainTileUrl],
+        tileSize: 256,
+        encoding: "terrarium",
+        maxzoom: 13,
+      },
+    },
+    layers: [
+      {
+        id: "base-imagery",
+        type: "raster",
+        source: "esri-base",
+        paint: isSat
+          ? {
+              "raster-brightness-max": 0.8,
+              "raster-contrast": 0.14,
+              "raster-saturation": -0.18,
+            }
+          : {
+              "raster-brightness-max": 0.86,
+              "raster-contrast": 0.14,
+              "raster-saturation": -0.08,
+            },
+      },
+      {
+        id: "terrain-hillshade",
+        type: "hillshade",
+        source: "terrain-dem",
+        paint: {
+          "hillshade-exaggeration": isSat ? 0.78 : 0.85,
+          "hillshade-shadow-color": "#050a18",
+          "hillshade-highlight-color": "#fef3c7",
+          "hillshade-accent-color": "#1e293b",
+        },
+      },
+      ...(isSat
+        ? [
+            {
+              id: "place-labels",
+              type: "raster" as const,
+              source: "esri-labels",
+              paint: {
+                "raster-opacity": 0.78,
+              },
+            },
+          ]
+        : []),
+    ],
+    terrain:
+      terrainExaggeration > 0
+        ? { source: "terrain-dem", exaggeration: terrainExaggeration }
+        : undefined,
+  };
+}
+
+function applySkyAndTerrain(
+  map: maplibregl.Map,
+  theme: MapTheme,
+  exaggeration: number
+): void {
+  const terrainTileUrl = `${window.location.origin}/api/terrain/{z}/{x}/{y}.png?v=2`;
+  try {
+    if (!map.getSource("terrain-dem")) {
+      map.addSource("terrain-dem", {
+        type: "raster-dem",
+        tiles: [terrainTileUrl],
+        tileSize: 256,
+        encoding: "terrarium",
+        maxzoom: 13,
+      });
+    }
+    if (theme === "dark" && !map.getLayer("terrain-hillshade")) {
+      map.addLayer({
+        id: "terrain-hillshade",
+        type: "hillshade",
+        source: "terrain-dem",
+        paint: {
+          "hillshade-exaggeration": 0.55,
+          "hillshade-shadow-color": "#020617",
+          "hillshade-highlight-color": "#38bdf8",
+          "hillshade-accent-color": "#0f172a",
+        },
+      });
+    }
+    map.setTerrain(
+      exaggeration > 0
+        ? { source: "terrain-dem", exaggeration }
+        : null
+    );
+    const skyMap = map as unknown as {
+      setSky?: (sky: Record<string, unknown>) => void;
+    };
+    skyMap.setSky?.({
+      "sky-color": theme === "dark" ? "#050a18" : "#0b1e42",
+      "horizon-color": theme === "dark" ? "#0f294a" : "#2563a8",
+      "fog-color": theme === "dark" ? "#081226" : "#0e2240",
+      "sky-horizon-blend": 0.45,
+      "horizon-fog-blend": 0.5,
+      "fog-ground-blend": 0.52,
+    });
+  } catch {
+    // Style may still be mid-transition; next style.load will apply cleanly
+  }
+}
+
+interface SliceVisualStyle {
+  outerFill: [number, number, number, number];
+  innerFill: [number, number, number, number];
+  ceilingLine: [number, number, number, number];
+  floorLine: [number, number, number, number];
+  coreLine: [number, number, number, number];
+  pillarLine: [number, number, number, number];
+}
+
+const STRATUM_PALETTE: Record<string, SliceVisualStyle> = {
+  FL360_450: {
+    outerFill: [225, 29, 72, 96],
+    innerFill: [244, 63, 94, 142],
+    ceilingLine: [253, 164, 175, 245],
+    floorLine: [251, 113, 133, 170],
+    coreLine: [255, 228, 230, 225],
+    pillarLine: [253, 164, 175, 145],
+  },
+  FL280_360: {
+    outerFill: [234, 88, 12, 90],
+    innerFill: [249, 115, 22, 134],
+    ceilingLine: [253, 186, 116, 240],
+    floorLine: [251, 146, 60, 165],
+    coreLine: [255, 237, 213, 215],
+    pillarLine: [253, 186, 116, 140],
+  },
+  FL180_280: {
+    outerFill: [217, 119, 6, 84],
+    innerFill: [245, 158, 11, 126],
+    ceilingLine: [252, 211, 77, 235],
+    floorLine: [251, 191, 36, 160],
+    coreLine: [254, 243, 199, 210],
+    pillarLine: [252, 211, 77, 135],
+  },
+  SFC_180: {
+    outerFill: [202, 138, 4, 78],
+    innerFill: [234, 179, 8, 118],
+    ceilingLine: [254, 240, 138, 225],
+    floorLine: [250, 204, 21, 150],
+    coreLine: [254, 249, 195, 200],
+    pillarLine: [254, 240, 138, 125],
+  },
+};
+
+function getSliceVisualStyle(sl: HazardSlice): SliceVisualStyle {
+  return STRATUM_PALETTE[sl.band_id] ?? STRATUM_PALETTE.SFC_180;
+}
+
+function getStratifiedBandZ(
+  sl: HazardSlice,
+  verticalScale: number
+): { lowZ: number; highZ: number; elevZ: number } {
+  const slabLowM = sl.lower_m > 0 ? sl.lower_m + 140 : sl.lower_m;
+  const slabHighM = Math.max(slabLowM + 400, sl.upper_m - 140);
+  const lowZ = slabLowM * verticalScale;
+  const highZ = slabHighM * verticalScale;
+  return { lowZ, highZ, elevZ: highZ - lowZ };
+}
+
+function shrinkPolygonForCore(poly: number[][], conformalMarginKm: number): number[][] {
+  if (poly.length < 3) return poly;
+  let sumLon = 0;
+  let sumLat = 0;
+  for (const [lon, lat] of poly) {
+    sumLon += lon;
+    sumLat += lat;
+  }
+  const cLon = sumLon / poly.length;
+  const cLat = sumLat / poly.length;
+  const cosLat = Math.max(0.2, Math.cos((cLat * Math.PI) / 180));
+
+  let totalKm = 0;
+  for (const [lon, lat] of poly) {
+    totalKm += Math.hypot((lon - cLon) * 111 * cosLat, (lat - cLat) * 111);
+  }
+  const avgKm = totalKm / poly.length;
+  const ratio = Math.max(0.42, Math.min(0.78, 1 - conformalMarginKm / Math.max(avgKm, 1)));
+
+  const shrunk = poly.map(([lon, lat]) => [
+    cLon + (lon - cLon) * ratio,
+    cLat + (lat - cLat) * ratio,
+  ]);
+  const first = shrunk[0];
+  const last = shrunk[shrunk.length - 1];
+  if (first[0] !== last[0] || first[1] !== last[1]) {
+    shrunk.push([first[0], first[1]]);
+  }
+  return shrunk;
+}
+
+function closeRing3D(poly: number[][], z: number): [number, number, number][] {
+  if (poly.length === 0) return [];
+  const ring: [number, number, number][] = poly.map(([lon, lat]) => [lon, lat, z]);
+  const first = ring[0];
+  const last = ring[ring.length - 1];
+  if (first[0] !== last[0] || first[1] !== last[1]) {
+    ring.push([first[0], first[1], z]);
+  }
+  return ring;
+}
+
+function scalePolygonAroundCentroid(poly: number[][], factor: number): number[][] {
+  if (poly.length < 3 || Math.abs(factor - 1.0) <= 0.008) return poly;
+  let sumLon = 0;
+  let sumLat = 0;
+  for (const [lon, lat] of poly) {
+    sumLon += lon;
+    sumLat += lat;
+  }
+  const cLon = sumLon / poly.length;
+  const cLat = sumLat / poly.length;
+  return poly.map(([lon, lat]) => [
+    cLon + (lon - cLon) * factor,
+    cLat + (lat - cLat) * factor,
+  ]);
+}
+
+function applyProjectionAndAtmosphere(
+  map: maplibregl.Map,
+  globe: boolean,
+  theme: MapTheme,
+  exaggeration: number
+): void {
+  try {
+    map.setProjection?.({ type: globe ? "globe" : "mercator" });
+    if (globe) {
+      map.setTerrain(null);
+      map.setSky?.({
+        "sky-color": "rgba(2, 5, 16, 0)",
+        "horizon-color": theme === "dark" ? "#1d4ed8" : "#2563eb",
+        "fog-color": "#09152b",
+        "atmosphere-blend": 0.88,
+      });
+    } else {
+      applySkyAndTerrain(map, theme, exaggeration);
+    }
+  } catch {
+    // Style may still be mid-load
+  }
+}
+
+export interface CameraCommand {
+  pitch?: number;
+  bearing?: number;
+  zoom?: number;
+  duration?: number;
+  seq: number;
+}
+
+interface MapViewportProps {
+  sim: SimulationResponse | null;
+  currentTimeMin: number;
+  viewMode: ViewMode;
+  selectedCallsign: string | null;
+  onSelectCallsign: (callsign: string | null) => void;
+  windSpeedMultiplier: number;
+  windDirOffsetDeg: number;
+  globalPlanes: GlobalPlaneTuple[];
+  showGlobalPlanes: boolean;
+  dropPinMode: boolean;
+  onDropCustomBreakup: (lat: number, lon: number) => void;
+  zoomWorldTrigger: number;
+  verticalScale: number;
+  cameraPitch: number;
+  cameraBearing: number;
+  cameraCommand: CameraCommand | null;
+  orbitDragMode: boolean;
+  autoOrbit: boolean;
+  onCameraChange: (pitch: number, bearing: number) => void;
+  mapTheme: MapTheme;
+  terrainExaggeration: number;
+  showSpaceLayer: boolean;
+  onGlobeModeChange: (isGlobe: boolean) => void;
+  spaceCatalog: SpaceObject[];
+  followFlight: boolean;
+  onStopFollowFlight: () => void;
+  heldBandIds: string[];
+  onConjunctionChange?: (alert: ConjunctionAlert | null) => void;
+  sensorLockFactor: number;
+  pdamGhostObjects?: SpaceObject[];
+}
+
+interface HoverInfo {
+  x: number;
+  y: number;
+  title: string;
+  lines: string[];
+}
+
+function interpolateFlightPose(
+  path: [number, number, number, number][],
+  tMin: number,
+  verticalScale: number
+): {
+  position: [number, number, number];
+  bearingDeg: number;
+  altM: number;
+  climbDir: "↑" | "↓" | "";
+} | null {
+  if (path.length === 0) return null;
+  const firstT = path[0][3];
+  const lastT = path[path.length - 1][3];
+  if (tMin < firstT || tMin > lastT) return null;
+
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = path[i];
+    const b = path[i + 1];
+    if (tMin >= a[3] && tMin <= b[3]) {
+      const span = Math.max(1e-6, b[3] - a[3]);
+      const alpha = (tMin - a[3]) / span;
+      const lat = a[1] + alpha * (b[1] - a[1]);
+      const cosLat = Math.cos((lat * Math.PI) / 180);
+      const dx = (b[0] - a[0]) * cosLat;
+      const dy = b[1] - a[1];
+      const bearingDeg = (Math.atan2(dx, dy) * 180) / Math.PI;
+      const altM = a[2] + alpha * (b[2] - a[2]);
+      const dAltPerMin = (b[2] - a[2]) / span;
+      const climbDir: "↑" | "↓" | "" =
+        dAltPerMin > 80 ? "↑" : dAltPerMin < -80 ? "↓" : "";
+      return {
+        position: [a[0] + alpha * (b[0] - a[0]), lat, altM * verticalScale],
+        bearingDeg,
+        altM,
+        climbDir,
+      };
+    }
+  }
+  const last = path[path.length - 1];
+  const prev = path[Math.max(0, path.length - 2)];
+  const cosLat = Math.cos((last[1] * Math.PI) / 180);
+  const bearingDeg =
+    (Math.atan2((last[0] - prev[0]) * cosLat, last[1] - prev[1]) * 180) / Math.PI;
+  return {
+    position: [last[0], last[1], last[2] * verticalScale],
+    bearingDeg,
+    altM: last[2],
+    climbDir: "",
+  };
+}
+
+function sliceContrailPath(
+  path: [number, number, number, number][],
+  tMin: number,
+  tailMin: number,
+  verticalScale: number
+): [number, number, number][] {
+  if (path.length < 2) return [];
+  const startT = Math.max(path[0][3], tMin - tailMin);
+  if (tMin <= startT) return [];
+
+  const sampleAt = (t: number): [number, number, number] | null => {
+    const p = interpolateFlightPose(path, t, verticalScale);
+    return p ? p.position : null;
+  };
+
+  const out: [number, number, number][] = [];
+  const p0 = sampleAt(startT);
+  if (p0) out.push(p0);
+  for (const pt of path) {
+    if (pt[3] > startT && pt[3] < tMin) {
+      out.push([pt[0], pt[1], pt[2] * verticalScale]);
+    }
+  }
+  const pEnd = sampleAt(tMin);
+  if (pEnd) out.push(pEnd);
+  return out;
+}
+
+function deadReckonGlobalPlane(
+  p: GlobalPlaneTuple,
+  driftSec: number,
+  verticalScale: number
+): [number, number, number] {
+  const lon0 = p[2];
+  const lat0 = p[3];
+  const altM = p[4];
+  const velMs = p[5];
+  const trackRad = (p[6] * Math.PI) / 180;
+  const distKm = (velMs * driftSec) / 1000;
+  const kmPerDegLat = 111.195;
+  const cosLat = Math.max(0.2, Math.cos((lat0 * Math.PI) / 180));
+  const dLat = (distKm * Math.cos(trackRad)) / kmPerDegLat;
+  const dLon = (distKm * Math.sin(trackRad)) / (kmPerDegLat * cosLat);
+  const lat = Math.max(-84, Math.min(84, lat0 + dLat));
+  const lon = ((((lon0 + dLon) + 180) % 360) + 360) % 360 - 180;
+  return [lon, lat, altM * verticalScale];
+}
+
+function buildWindArrows(
+  sim: SimulationResponse,
+  windSpeedMultiplier: number,
+  windDirOffsetDeg: number,
+  verticalScale: number
+): [number, number, number][][] {
+  if (!sim.wind_profile.length) return [];
+  // Pick jet-stream layer (~10-12 km)
+  const jet =
+    sim.wind_profile.find((w) => w.alt_m >= 10000 && w.alt_m <= 13000) ??
+    sim.wind_profile[Math.floor(sim.wind_profile.length / 2)];
+  const rotRad = (-windDirOffsetDeg * Math.PI) / 180;
+  const uBase = jet.u_ms * windSpeedMultiplier;
+  const vBase = jet.v_ms * windSpeedMultiplier;
+  const u = uBase * Math.cos(rotRad) - vBase * Math.sin(rotRad);
+  const v = uBase * Math.sin(rotRad) + vBase * Math.cos(rotRad);
+  const spd = Math.hypot(u, v);
+  if (spd < 1.0) return [];
+
+  const ux = u / spd;
+  const uy = v / spd;
+  const lenDeg = Math.min(1.6, Math.max(0.35, spd * 0.018));
+  const headDeg = lenDeg * 0.28;
+  const z = 11200 * verticalScale;
+
+  const lat0 = sim.scenario.breakup_lat;
+  const lon0 = sim.scenario.breakup_lon;
+  const paths: [number, number, number][][] = [];
+
+  for (const dLat of [-2.4, 0.0, 2.4]) {
+    for (const dLon of [-2.6, 0.4, 3.4, 6.2]) {
+      const sx = lon0 + dLon;
+      const sy = lat0 + dLat;
+      const ex = sx + ux * lenDeg;
+      const ey = sy + uy * lenDeg;
+      const ang = Math.atan2(uy, ux);
+      const lx = ex - headDeg * Math.cos(ang - 0.55);
+      const ly = ey - headDeg * Math.sin(ang - 0.55);
+      const rx = ex - headDeg * Math.cos(ang + 0.55);
+      const ry = ey - headDeg * Math.sin(ang + 0.55);
+      paths.push([
+        [sx, sy, z],
+        [ex, ey, z],
+        [lx, ly, z],
+        [ex, ey, z],
+        [rx, ry, z],
+      ]);
+    }
+  }
+  return paths;
+}
+
+export const MapViewport: React.FC<MapViewportProps> = ({
+  sim,
+  currentTimeMin,
+  viewMode,
+  selectedCallsign,
+  onSelectCallsign,
+  windSpeedMultiplier,
+  windDirOffsetDeg,
+  globalPlanes,
+  showGlobalPlanes,
+  dropPinMode,
+  onDropCustomBreakup,
+  zoomWorldTrigger,
+  verticalScale,
+  cameraPitch,
+  cameraBearing,
+  cameraCommand,
+  orbitDragMode,
+  autoOrbit,
+  onCameraChange,
+  mapTheme,
+  terrainExaggeration,
+  showSpaceLayer,
+  onGlobeModeChange,
+  spaceCatalog,
+  followFlight,
+  onStopFollowFlight,
+  heldBandIds,
+  onConjunctionChange,
+  sensorLockFactor,
+  pdamGhostObjects,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const overlayRef = useRef<MapboxOverlay | null>(null);
+  const prevScenarioRef = useRef<string | null>(null);
+  const prevThemeRef = useRef<MapTheme>(mapTheme);
+  const terrainExagRef = useRef<number>(terrainExaggeration);
+  const mapThemeRef = useRef<MapTheme>(mapTheme);
+  const dropPinModeRef = useRef<boolean>(dropPinMode);
+  const onDropRef = useRef<(lat: number, lon: number) => void>(onDropCustomBreakup);
+  const onCameraChangeRef = useRef<(p: number, b: number) => void>(onCameraChange);
+  const onGlobeModeChangeRef = useRef<(g: boolean) => void>(onGlobeModeChange);
+  const onStopFollowRef = useRef<() => void>(onStopFollowFlight);
+  const onConjunctionRef = useRef<((alert: ConjunctionAlert | null) => void) | undefined>(
+    onConjunctionChange
+  );
+  const prevConjKeyRef = useRef<string>("none");
+  const isOrbitDraggingRef = useRef<boolean>(false);
+  const isGlobeRef = useRef<boolean>(false);
+  const [hoverInfo, setHoverInfo] = useState<HoverInfo | null>(null);
+  const [mapZoom, setMapZoom] = useState<number>(5.7);
+  const [mapCenter, setMapCenter] = useState<[number, number]>([-71.5, 21.7]);
+  const [isGlobeMode, setIsGlobeMode] = useState<boolean>(false);
+
+  useEffect(() => {
+    dropPinModeRef.current = dropPinMode;
+  }, [dropPinMode]);
+
+  useEffect(() => {
+    onDropRef.current = onDropCustomBreakup;
+  }, [onDropCustomBreakup]);
+
+  useEffect(() => {
+    onCameraChangeRef.current = onCameraChange;
+  }, [onCameraChange]);
+
+  useEffect(() => {
+    onGlobeModeChangeRef.current = onGlobeModeChange;
+  }, [onGlobeModeChange]);
+
+  useEffect(() => {
+    onStopFollowRef.current = onStopFollowFlight;
+  }, [onStopFollowFlight]);
+
+  useEffect(() => {
+    onConjunctionRef.current = onConjunctionChange;
+  }, [onConjunctionChange]);
+
+  useEffect(() => {
+    terrainExagRef.current = terrainExaggeration;
+  }, [terrainExaggeration]);
+
+  useEffect(() => {
+    mapThemeRef.current = mapTheme;
+  }, [mapTheme]);
+
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+
+    const initialStyle =
+      mapThemeRef.current === "dark"
+        ? DARK_STYLE_URL
+        : buildTerrainStyle(mapThemeRef.current, terrainExagRef.current);
+
+    const map = new maplibregl.Map({
+      container: containerRef.current,
+      style: initialStyle,
+      center: [-71.5, 21.7],
+      zoom: 5.7,
+      minZoom: 0.85,
+      pitch: 48,
+      maxPitch: 85,
+      bearing: 10,
+      dragRotate: true,
+      pitchWithRotate: true,
+      touchPitch: true,
+      canvasContextAttributes: { antialias: true, alpha: true },
+    });
+
+    const overlay = new MapboxOverlay({
+      interleaved: false,
+      layers: [],
+    });
+    map.addControl(overlay as unknown as maplibregl.IControl);
+
+    map.on("style.load", () => {
+      applySkyAndTerrain(map, mapThemeRef.current, terrainExagRef.current);
+      if (isGlobeRef.current) {
+        applyProjectionAndAtmosphere(
+          map,
+          true,
+          mapThemeRef.current,
+          terrainExagRef.current
+        );
+      }
+    });
+
+    map.on("click", (ev) => {
+      if (dropPinModeRef.current) {
+        onDropRef.current(ev.lngLat.lat, ev.lngLat.lng);
+      }
+    });
+
+    map.on("dragstart", () => {
+      onStopFollowRef.current();
+    });
+
+    map.on("move", () => {
+      const z = map.getZoom();
+      const c = map.getCenter();
+      setMapZoom(Number(z.toFixed(2)));
+      setMapCenter([Number(c.lng.toFixed(2)), Number(c.lat.toFixed(2))]);
+      if (!isGlobeRef.current && z <= 3.7) {
+        isGlobeRef.current = true;
+        setIsGlobeMode(true);
+        onGlobeModeChangeRef.current(true);
+        applyProjectionAndAtmosphere(
+          map,
+          true,
+          mapThemeRef.current,
+          terrainExagRef.current
+        );
+      } else if (isGlobeRef.current && z >= 4.2) {
+        isGlobeRef.current = false;
+        setIsGlobeMode(false);
+        onGlobeModeChangeRef.current(false);
+        applyProjectionAndAtmosphere(
+          map,
+          false,
+          mapThemeRef.current,
+          terrainExagRef.current
+        );
+      }
+      onCameraChangeRef.current(
+        Math.round(map.getPitch()),
+        Math.round(map.getBearing())
+      );
+    });
+
+    mapRef.current = map;
+    overlayRef.current = overlay;
+
+    return () => {
+      overlay.finalize();
+      map.remove();
+      mapRef.current = null;
+      overlayRef.current = null;
+    };
+  }, []);
+
+  // Switch map theme (Satellite / Topo / Dark)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || prevThemeRef.current === mapTheme) return;
+    prevThemeRef.current = mapTheme;
+    const nextStyle =
+      mapTheme === "dark"
+        ? DARK_STYLE_URL
+        : buildTerrainStyle(mapTheme, terrainExagRef.current);
+    map.setStyle(nextStyle);
+  }, [mapTheme]);
+
+  // Adjust 3D mountain terrain relief in real time without reloading tiles
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded() || isGlobeRef.current) return;
+    try {
+      if (map.getSource("terrain-dem")) {
+        map.setTerrain(
+          terrainExaggeration > 0
+            ? { source: "terrain-dem", exaggeration: terrainExaggeration }
+            : null
+        );
+      }
+    } catch {
+      // Ignored if style is mid-reload
+    }
+  }, [terrainExaggeration]);
+
+  // Left-drag Orbit & Tilt mode (no Ctrl or Right-Click required)
+  useEffect(() => {
+    const map = mapRef.current;
+    const el = containerRef.current;
+    if (!map || !el) return;
+
+    if (!orbitDragMode || dropPinMode) {
+      map.dragPan.enable();
+      return;
+    }
+
+    map.dragPan.disable();
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
+
+    const onDown = (e: PointerEvent) => {
+      if (e.button !== 0 || dropPinModeRef.current) return;
+      dragging = true;
+      isOrbitDraggingRef.current = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!dragging) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      const nextBearing = map.getBearing() + dx * 0.42;
+      const nextPitch = Math.max(0, Math.min(84, map.getPitch() - dy * 0.35));
+      map.jumpTo({ bearing: nextBearing, pitch: nextPitch });
+    };
+    const onUp = () => {
+      dragging = false;
+      isOrbitDraggingRef.current = false;
+    };
+
+    el.addEventListener("pointerdown", onDown);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+
+    return () => {
+      map.dragPan.enable();
+      isOrbitDraggingRef.current = false;
+      el.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [orbitDragMode, dropPinMode]);
+
+  // Smooth Auto-Orbit turntable loop
+  useEffect(() => {
+    if (!autoOrbit) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+      if (mapRef.current && !isOrbitDraggingRef.current) {
+        if (isGlobeRef.current) {
+          const c = mapRef.current.getCenter();
+          mapRef.current.setCenter([c.lng + dt * 7.5, c.lat]);
+        } else {
+          mapRef.current.setBearing(mapRef.current.getBearing() + dt * 9.0);
+        }
+      }
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [autoOrbit]);
+
+  // Execute external camera preset / slider commands
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !cameraCommand) return;
+    const opts: maplibregl.CameraOptions = {};
+    if (cameraCommand.pitch !== undefined) opts.pitch = cameraCommand.pitch;
+    if (cameraCommand.bearing !== undefined) opts.bearing = cameraCommand.bearing;
+    if (cameraCommand.zoom !== undefined) opts.zoom = cameraCommand.zoom;
+
+    if ((cameraCommand.duration ?? 0) === 0) {
+      map.jumpTo(opts);
+    } else {
+      map.easeTo({ ...opts, duration: cameraCommand.duration ?? 650 });
+    }
+  }, [cameraCommand]);
+
+  // Fly camera when scenario or custom pin coordinates change
+  useEffect(() => {
+    if (!sim || !mapRef.current) return;
+    const key = `${sim.scenario.scenario_id}|${sim.scenario.breakup_lat.toFixed(3)}|${sim.scenario.breakup_lon.toFixed(3)}`;
+    if (prevScenarioRef.current !== key) {
+      prevScenarioRef.current = key;
+      const mv = sim.scenario.map_view;
+      mapRef.current.flyTo({
+        center: [mv.longitude, mv.latitude],
+        zoom: mv.zoom,
+        pitch: mv.pitch,
+        bearing: mv.bearing,
+        duration: 1100,
+      });
+    }
+  }, [sim]);
+
+  // Toggle between whole-Earth Globe + Space view and local aviation corridor
+  useEffect(() => {
+    if (zoomWorldTrigger <= 0 || !mapRef.current) return;
+    if (isGlobeRef.current) {
+      const mv = sim?.scenario.map_view ?? {
+        longitude: -71.5,
+        latitude: 21.7,
+        zoom: 5.7,
+        pitch: 48,
+        bearing: 10,
+      };
+      mapRef.current.flyTo({
+        center: [mv.longitude, mv.latitude],
+        zoom: mv.zoom,
+        pitch: mv.pitch,
+        bearing: mv.bearing,
+        duration: 1200,
+      });
+    } else {
+      mapRef.current.flyTo({
+        center: [sim?.scenario.breakup_lon ?? -40, 22],
+        zoom: 1.55,
+        pitch: 20,
+        bearing: 0,
+        duration: 1200,
+      });
+    }
+  }, [zoomWorldTrigger]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Fly camera when user clicks a specific flight
+  useEffect(() => {
+    if (!sim || !mapRef.current || !selectedCallsign) return;
+    const f = sim.flights.find((fl) => fl.callsign === selectedCallsign);
+    if (!f) return;
+    const src = viewMode === "static" ? f.original_path_4d : f.daos_path_4d;
+    const pose =
+      interpolateFlightPose(src, currentTimeMin, verticalScale) ??
+      interpolateFlightPose(src, src[0]?.[3] ?? 0, verticalScale);
+    if (!pose) return;
+    mapRef.current.flyTo({
+      center: [pose.position[0], pose.position[1]],
+      zoom: Math.max(sim.scenario.map_view.zoom, 6.3),
+      pitch: Math.max(50, mapRef.current.getPitch()),
+      duration: 850,
+    });
+  }, [selectedCallsign]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Smooth Follow-Flight 3D Chase Camera
+  useEffect(() => {
+    if (!followFlight || !selectedCallsign || !sim || !mapRef.current || isGlobeRef.current) return;
+    const f = sim.flights.find((fl) => fl.callsign === selectedCallsign);
+    if (!f) return;
+    const src = viewMode === "static" ? f.original_path_4d : f.daos_path_4d;
+    const pose = interpolateFlightPose(src, currentTimeMin, verticalScale);
+    if (!pose) return;
+    mapRef.current.easeTo({
+      center: [pose.position[0], pose.position[1]],
+      bearing: pose.bearingDeg,
+      pitch: 72,
+      zoom: 7.3,
+      duration: 120,
+    });
+  }, [followFlight, selectedCallsign, sim, currentTimeMin, viewMode, verticalScale]);
+
+  const frameTimeDiscrete = useMemo(() => {
+    const snapped = Math.round(currentTimeMin / 2) * 2;
+    return Math.max(0, Math.min(60, snapped));
+  }, [currentTimeMin]);
+
+  useEffect(() => {
+    if (!overlayRef.current || !sim) return;
+
+    const layers: unknown[] = [];
+    const globeVisible = isGlobeMode
+      ? createGlobeVisibilityTester(
+          mapCenter[0],
+          mapCenter[1],
+          mapZoom,
+          containerRef.current?.clientHeight || 800
+        )
+      : null;
+
+    // 0. Worldwide Live OpenSky Aircraft Layer (60fps dead-reckoned motion + altitude coding)
+    if (showGlobalPlanes && globalPlanes.length > 0) {
+      const globalDriftSec = currentTimeMin * 24.0;
+      const horizonBillboard = isGlobeMode || cameraPitch >= 60;
+      const visibleGlobalPlanes = globeVisible
+        ? globalPlanes.filter((p) => globeVisible(p[2], p[3], p[4]))
+        : globalPlanes;
+      const globalPlaneSize = isGlobeMode
+        ? Math.max(9, Math.min(15, 7.5 + mapZoom * 2.2))
+        : horizonBillboard
+        ? 13
+        : 15;
+      const jetStreamContrails = visibleGlobalPlanes.filter(
+        (p, idx) => idx % 4 === 0 && p[4] >= 9500 && p[5] >= 200
+      );
+
+      if (jetStreamContrails.length > 0) {
+        layers.push(
+          new PathLayer<GlobalPlaneTuple>({
+            id: "global-plane-contrails",
+            data: jetStreamContrails,
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (p): [number, number, number][] => [
+              deadReckonGlobalPlane(p, globalDriftSec - 260, verticalScale),
+              deadReckonGlobalPlane(p, globalDriftSec, verticalScale),
+            ],
+            getColor: [125, 211, 252, 85],
+            getWidth: 1.1,
+            updateTriggers: {
+              getPath: [globalDriftSec, verticalScale],
+            },
+          })
+        );
+      }
+
+      layers.push(
+        new IconLayer<GlobalPlaneTuple>({
+          id: "global-live-planes",
+          data: visibleGlobalPlanes,
+          pickable: !dropPinMode,
+          billboard: horizonBillboard,
+          iconAtlas: GLOBAL_PLANE_ATLAS_URL,
+          iconMapping: GLOBAL_PLANE_MAPPING,
+          getIcon: (p) => (p[4] >= 10668 ? "high" : p[4] >= 6096 ? "mid" : "low"),
+          sizeUnits: "pixels",
+          getPosition: (p) => deadReckonGlobalPlane(p, globalDriftSec, verticalScale),
+          getSize: globalPlaneSize,
+          getAngle: (p) => (horizonBillboard ? -(p[6] - cameraBearing) : -p[6]),
+          getColor: [255, 255, 255, 235],
+          onHover: (info) => {
+            if (info.object) {
+              const [cs, country, , , altM, velMs, trk] = info.object;
+              const fl = Math.round(altM / 30.48 / 10) * 10;
+              const kt = Math.round(velMs * 1.94384);
+              setHoverInfo({
+                x: info.x,
+                y: info.y,
+                title: `${cs} (${country}) · Live Global ADS-B`,
+                lines: [
+                  `Altitude: FL${fl} (${Math.round(altM).toLocaleString()} m)`,
+                  `Ground Speed: ${kt} kt · Heading: ${Math.round(trk)}°`,
+                ],
+              });
+            } else {
+              setHoverInfo(null);
+            }
+          },
+          updateTriggers: {
+            pickable: [dropPinMode],
+            billboard: [horizonBillboard],
+            getPosition: [globalDriftSec, verticalScale],
+            getAngle: [horizonBillboard, cameraBearing],
+            getSize: [globalPlaneSize],
+          },
+        })
+      );
+    }
+
+    // 1. Conventional Static Monolithic NOTAM Volume (SFC -> FL450)
+    if ((viewMode === "static" || viewMode === "compare") && sim.static_closure_polygon.length >= 3) {
+      const staticTopM = 13716 * verticalScale;
+      const staticColor: [number, number, number, number] = [
+        248,
+        113,
+        113,
+        viewMode === "static" ? 225 : 135,
+      ];
+      const staticPoly = sim.static_closure_polygon;
+      const sn = staticPoly.length;
+      const staticRingsAndPillars: [number, number, number][][] = [
+        closeRing3D(staticPoly, staticTopM),
+        closeRing3D(staticPoly, 120),
+      ];
+      for (const frac of [0, 0.25, 0.5, 0.75]) {
+        const idx = Math.min(sn - 1, Math.floor(frac * sn));
+        const [lon, lat] = staticPoly[idx];
+        staticRingsAndPillars.push([
+          [lon, lat, 120],
+          [lon, lat, staticTopM],
+        ]);
+      }
+      layers.push(
+        new PolygonLayer({
+          id: "static-closure-layer",
+          data: [{ polygon: staticPoly, area: sim.economics.static_area_km2 }],
+          extruded: true,
+          wireframe: false,
+          filled: true,
+          stroked: false,
+          pickable: true,
+          getPolygon: (d: { polygon: number[][] }) => d.polygon,
+          getElevation: staticTopM,
+          getFillColor: viewMode === "static" ? [239, 68, 68, 56] : [239, 68, 68, 26],
+          onHover: (info: { x: number; y: number; object?: { area: number } }) => {
+            if (info.object) {
+              setHoverInfo({
+                x: info.x,
+                y: info.y,
+                title: "Conventional Static NOTAM (SFC–FL450)",
+                lines: [
+                  `Area: ${info.object.area.toLocaleString()} km²`,
+                  "Held closed 0–60 min across all altitudes",
+                  `Flights Blocked: ${sim.economics.static_blocked_flights}`,
+                ],
+              });
+            } else {
+              setHoverInfo(null);
+            }
+          },
+        }),
+        new PathLayer<[number, number, number][]>({
+          id: "static-closure-rings",
+          data: staticRingsAndPillars,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: staticColor,
+          getWidth: 2.0,
+        })
+      );
+    }
+
+    // 2. 4D-DAOS Stratified Volumetric Shells, Dual Conformal Envelopes & 8-Octant Ribs
+    if (viewMode === "daos" || viewMode === "compare") {
+      const sliceMap = new Map<string, HazardSlice>();
+      for (const sl of sim.hazard_slices) {
+        if (sl.time_min === frameTimeDiscrete && sl.polygon_lonlat.length >= 3) {
+          sliceMap.set(sl.band_id, sl);
+        }
+      }
+      for (const heldId of heldBandIds) {
+        if (!sliceMap.has(heldId)) {
+          const candidates = sim.hazard_slices.filter(
+            (sl) =>
+              sl.band_id === heldId &&
+              sl.time_min <= frameTimeDiscrete &&
+              sl.polygon_lonlat.length >= 3
+          );
+          if (candidates.length > 0) {
+            sliceMap.set(heldId, candidates[candidates.length - 1]);
+          }
+        }
+      }
+      const activeSlices = Array.from(sliceMap.values());
+
+      const contourRings: {
+        path: [number, number, number][];
+        color: [number, number, number, number];
+        width: number;
+      }[] = [];
+      const cardinalPillars: {
+        path: [number, number, number][];
+        color: [number, number, number, number];
+      }[] = [];
+      const groundRingPaths: [number, number, number][][] = [];
+
+      for (const sl of activeSlices) {
+        const style = getSliceVisualStyle(sl);
+        const { lowZ, highZ } = getStratifiedBandZ(sl, verticalScale);
+        const outerPoly = scalePolygonAroundCentroid(sl.polygon_lonlat, sensorLockFactor);
+        const corePoly = shrinkPolygonForCore(sl.polygon_lonlat, sl.conformal_margin_km);
+
+        contourRings.push({
+          path: closeRing3D(outerPoly, highZ),
+          color: style.ceilingLine,
+          width: 2.6,
+        });
+        contourRings.push({
+          path: closeRing3D(outerPoly, lowZ),
+          color: style.floorLine,
+          width: 1.5,
+        });
+        contourRings.push({
+          path: closeRing3D(corePoly, highZ),
+          color: style.coreLine,
+          width: 1.6,
+        });
+        groundRingPaths.push(closeRing3D(outerPoly, 120));
+
+        const n = outerPoly.length;
+        for (const frac of [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]) {
+          const idx = Math.min(n - 1, Math.floor(frac * n));
+          const [lon, lat] = outerPoly[idx];
+          cardinalPillars.push({
+            path: [
+              [lon, lat, lowZ],
+              [lon, lat, highZ],
+            ],
+            color: style.pillarLine,
+          });
+        }
+      }
+
+      if (activeSlices.length > 0) {
+        layers.push(
+          new PolygonLayer<HazardSlice>({
+            id: "daos-ground-footprint",
+            data: activeSlices,
+            extruded: false,
+            filled: true,
+            stroked: false,
+            pickable: false,
+            getPolygon: (sl) =>
+              scalePolygonAroundCentroid(sl.polygon_lonlat, sensorLockFactor).map(
+                ([lon, lat]) => [lon, lat, 120]
+              ),
+            getFillColor: [244, 63, 94, 24],
+          }),
+          new PathLayer<[number, number, number][]>({
+            id: "daos-ground-footprint-rings",
+            data: groundRingPaths,
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d,
+            getColor: [244, 63, 94, 145],
+            getWidth: 1.6,
+          }),
+          new PolygonLayer<HazardSlice>({
+            id: "daos-4d-slices",
+            data: activeSlices,
+            extruded: true,
+            wireframe: false,
+            filled: true,
+            stroked: false,
+            pickable: true,
+            getPolygon: (sl) => {
+              const { lowZ } = getStratifiedBandZ(sl, verticalScale);
+              return scalePolygonAroundCentroid(sl.polygon_lonlat, sensorLockFactor).map(
+                ([lon, lat]) => [lon, lat, lowZ]
+              );
+            },
+            getElevation: (sl) => getStratifiedBandZ(sl, verticalScale).elevZ,
+            getFillColor: (sl) => getSliceVisualStyle(sl).outerFill,
+            onHover: (info) => {
+              if (info.object) {
+                const sl = info.object;
+                setHoverInfo({
+                  x: info.x,
+                  y: info.y,
+                  title: `4D Hazard Slice · ${sl.band_label}`,
+                  lines: [
+                    `Window: T+${sl.time_min}–T+${Math.min(60, sl.time_min + 2)} min`,
+                    `Area: ${sl.area_km2.toLocaleString()} km² (±${sl.conformal_margin_km} km buffer)`,
+                    `Active Debris: ${sl.active_fragments} fragments`,
+                    `Boundary Risk Pc: ${sl.peak_risk_pc.toExponential(2)} (< 1e-7)`,
+                  ],
+                });
+              } else {
+                setHoverInfo(null);
+              }
+            },
+          }),
+          new PolygonLayer<HazardSlice>({
+            id: "daos-4d-inner-cores",
+            data: activeSlices,
+            extruded: true,
+            wireframe: false,
+            filled: true,
+            stroked: false,
+            pickable: false,
+            getPolygon: (sl) => {
+              const { lowZ } = getStratifiedBandZ(sl, verticalScale);
+              return shrinkPolygonForCore(sl.polygon_lonlat, sl.conformal_margin_km).map(
+                ([lon, lat]) => [lon, lat, lowZ]
+              );
+            },
+            getElevation: (sl) => getStratifiedBandZ(sl, verticalScale).elevZ,
+            getFillColor: (sl) => getSliceVisualStyle(sl).innerFill,
+          }),
+          new PathLayer<{
+            path: [number, number, number][];
+            color: [number, number, number, number];
+            width: number;
+          }>({
+            id: "daos-contour-rings",
+            data: contourRings,
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d.path,
+            getColor: (d) => d.color,
+            getWidth: (d) => d.width,
+          }),
+          new PathLayer<{
+            path: [number, number, number][];
+            color: [number, number, number, number];
+          }>({
+            id: "daos-cardinal-pillars",
+            data: cardinalPillars,
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d.path,
+            getColor: (d) => d.color,
+            getWidth: 1.3,
+          })
+        );
+      }
+    }
+
+    // 3. Ghost original paths for rerouted flights (in 4D-DAOS or Compare mode)
+    if (viewMode !== "static" && !isGlobeMode) {
+      const rerouted = sim.flights.filter((f) => f.daos_status === "REROUTED");
+      layers.push(
+        new PathLayer<FlightPathResult>({
+          id: "flight-ghost-orig-paths",
+          data: rerouted,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (f): [number, number, number][] =>
+            f.original_path_4d.map(([lon, lat, alt]) => [
+              lon,
+              lat,
+              alt * verticalScale,
+            ]),
+          getColor: [248, 113, 113, 68],
+          getWidth: 1.4,
+        })
+      );
+    }
+
+    // 4. Subtle Airway Guide Lines (prominent for rerouted/selected, faint for clear flights)
+    layers.push(
+      new PathLayer<FlightPathResult>({
+        id: "flight-active-paths",
+        data: sim.flights,
+        pickable: true,
+        widthUnits: "pixels",
+        getPath: (f): [number, number, number][] => {
+          const src = viewMode === "static" ? f.original_path_4d : f.daos_path_4d;
+          return src.map(([lon, lat, alt]) => [lon, lat, alt * verticalScale]);
+        },
+        getColor: (f) => {
+          const dimmed = selectedCallsign && selectedCallsign !== f.callsign;
+          if (selectedCallsign === f.callsign) return [56, 189, 248, 255];
+          const alphaScale = dimmed ? 0.25 : 1.0;
+          if (viewMode === "static") {
+            return f.static_status === "BLOCKED"
+              ? [239, 68, 68, Math.round(135 * alphaScale)]
+              : [16, 185, 129, Math.round(42 * alphaScale)];
+          }
+          if (f.daos_status === "REROUTED") return [251, 191, 36, Math.round(180 * alphaScale)];
+          if (f.daos_status === "HELD") return [244, 63, 94, Math.round(180 * alphaScale)];
+          if (f.static_status === "BLOCKED") return [16, 185, 129, Math.round(95 * alphaScale)];
+          return [52, 211, 153, Math.round(32 * alphaScale)];
+        },
+        getWidth: (f) => (selectedCallsign === f.callsign ? 3.5 : f.daos_status === "REROUTED" ? 2.0 : 1.0),
+        onClick: (info) => {
+          if (info.object) {
+            onSelectCallsign(
+              selectedCallsign === info.object.callsign ? null : info.object.callsign
+            );
+          }
+        },
+        updateTriggers: {
+          getColor: [viewMode, selectedCallsign],
+          getWidth: [selectedCallsign],
+          getPath: [viewMode],
+        },
+      })
+    );
+
+    // 4B. Glowing 8-Minute Contrails Trailing Active Airborne Aircraft
+    const contrails = sim.flights
+      .map((f) => {
+        const src = viewMode === "static" ? f.original_path_4d : f.daos_path_4d;
+        const trail = sliceContrailPath(src, currentTimeMin, 8.0, verticalScale);
+        if (trail.length < 2) return null;
+        return { flight: f, trail };
+      })
+      .filter((x): x is { flight: FlightPathResult; trail: [number, number, number][] } => x !== null);
+
+    if (contrails.length > 0) {
+      layers.push(
+        new PathLayer<{ flight: FlightPathResult; trail: [number, number, number][] }>({
+          id: "flight-contrails",
+          data: contrails,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d.trail,
+          getColor: (d) => {
+            const f = d.flight;
+            if (selectedCallsign === f.callsign) return [125, 211, 252, 255];
+            if (viewMode === "static") {
+              return f.static_status === "BLOCKED" ? [248, 113, 113, 225] : [52, 211, 153, 165];
+            }
+            if (f.daos_status === "REROUTED") return [253, 224, 71, 235];
+            if (f.daos_status === "HELD") return [251, 113, 133, 235];
+            return [52, 211, 153, 200];
+          },
+          getWidth: (d) => (selectedCallsign === d.flight.callsign ? 4.2 : 2.5),
+          updateTriggers: {
+            getColor: [viewMode, selectedCallsign],
+          },
+        })
+      );
+    }
+
+    // 5. Directional Aircraft Icons interpolated at currentTimeMin
+    const aircraftMarkers = sim.flights
+      .map((f) => {
+        const src = viewMode === "static" ? f.original_path_4d : f.daos_path_4d;
+        const pose = interpolateFlightPose(src, currentTimeMin, verticalScale);
+        if (!pose) return null;
+        return {
+          flight: f,
+          position: pose.position,
+          bearingDeg: pose.bearingDeg,
+          altM: pose.altM,
+          climbDir: pose.climbDir,
+        };
+      })
+      .filter(
+        (
+          x
+        ): x is {
+          flight: FlightPathResult;
+          position: [number, number, number];
+          bearingDeg: number;
+          altM: number;
+          climbDir: "↑" | "↓" | "";
+        } => x !== null
+      );
+
+    const visibleAircraftMarkers = globeVisible
+      ? aircraftMarkers.filter((m) =>
+          globeVisible(m.position[0], m.position[1], m.position[2])
+        )
+      : aircraftMarkers;
+
+    // 5A. Maneuver Highlight Halos around active Rerouted / Held / Selected Aircraft
+    const maneuverHalos = visibleAircraftMarkers.filter(
+      (m) =>
+        selectedCallsign === m.flight.callsign ||
+        (viewMode !== "static" &&
+          (m.flight.daos_status === "REROUTED" || m.flight.daos_status === "HELD"))
+    );
+    if (maneuverHalos.length > 0) {
+      layers.push(
+        new ScatterplotLayer<(typeof aircraftMarkers)[number]>({
+          id: "maneuver-halos",
+          data: maneuverHalos,
+          pickable: false,
+          radiusUnits: "pixels",
+          filled: false,
+          stroked: true,
+          getPosition: (d) => d.position,
+          getRadius: (d) => (selectedCallsign === d.flight.callsign ? 16 : 12),
+          getLineColor: (d) =>
+            selectedCallsign === d.flight.callsign
+              ? [56, 189, 248, 220]
+              : d.flight.daos_status === "HELD"
+              ? [244, 63, 94, 210]
+              : [251, 191, 36, 200],
+          lineWidthMinPixels: 1.5,
+        })
+      );
+    }
+
+    // 5B. Vertical Altitude Stems when tilted toward horizontal view (>= 55°)
+    if (cameraPitch >= 55 && !isGlobeMode && visibleAircraftMarkers.length > 0) {
+      layers.push(
+        new PathLayer<{ flight: FlightPathResult; position: [number, number, number] }>({
+          id: "aircraft-altitude-stems",
+          data: visibleAircraftMarkers,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d): [number, number, number][] => [
+            [d.position[0], d.position[1], 0],
+            d.position,
+          ],
+          getColor: (d) => {
+            const f = d.flight;
+            if (selectedCallsign === f.callsign) return [56, 189, 248, 175];
+            if (viewMode === "static") {
+              return f.static_status === "BLOCKED" ? [239, 68, 68, 95] : [16, 185, 129, 65];
+            }
+            if (f.daos_status === "REROUTED") return [251, 191, 36, 125];
+            if (f.daos_status === "HELD") return [244, 63, 94, 110];
+            return [16, 185, 129, 75];
+          },
+          getWidth: 1.1,
+        })
+      );
+    }
+
+    // 5C. Live ATC Radar Data-Blocks for Rerouted, Held, & Selected Aircraft
+    if (maneuverHalos.length > 0) {
+      layers.push(
+        new TextLayer<(typeof aircraftMarkers)[number]>({
+          id: "atc-flight-tags",
+          data: maneuverHalos.slice(0, 18),
+          pickable: false,
+          billboard: true,
+          sizeUnits: "pixels",
+          getPosition: (d) => d.position,
+          getPixelOffset: [16, -12],
+          getText: (d) => {
+            const fl = Math.round(d.altM / 30.48 / 10) * 10;
+            const f = d.flight;
+            if (d.climbDir) return `${f.callsign} FL${fl}${d.climbDir}`;
+            if (f.reroute_type === "LATERAL_DETOUR") return `${f.callsign} DETOUR`;
+            if (f.reroute_type === "SPEED_SHIFT") return `${f.callsign} MACH`;
+            if (f.daos_status === "HELD") return `${f.callsign} HOLD`;
+            return `${f.callsign} FL${fl}`;
+          },
+          getSize: 9.5,
+          getColor: (d) =>
+            selectedCallsign === d.flight.callsign
+              ? [125, 211, 252, 255]
+              : d.flight.daos_status === "HELD"
+              ? [253, 164, 175, 245]
+              : [253, 224, 71, 245],
+          fontFamily: "JetBrains Mono, monospace",
+          fontWeight: 700,
+          background: true,
+          getBackgroundColor: [6, 11, 24, 195],
+          backgroundPadding: [4, 2],
+          getBorderColor: [56, 189, 248, 90],
+          getBorderWidth: 1,
+        })
+      );
+    }
+
+    const jetScaleMeters = Math.max(5500, Math.min(130000, 18000 * Math.pow(2, 5.7 - mapZoom)));
+    const resolveJetColor = (
+      f: FlightPathResult,
+      alphaOverride?: number
+    ): [number, number, number, number] => {
+      if (selectedCallsign === f.callsign) {
+        return [56, 189, 248, alphaOverride ?? 255];
+      }
+      const a = alphaOverride ?? (selectedCallsign ? 125 : 250);
+      if (viewMode === "static") {
+        return f.static_status === "BLOCKED" ? [239, 68, 68, a] : [16, 185, 129, a];
+      }
+      if (f.daos_status === "REROUTED") return [251, 191, 36, a];
+      if (f.daos_status === "HELD") return [244, 63, 94, a];
+      return [16, 185, 129, a];
+    };
+
+    layers.push(
+      new ScatterplotLayer<{
+        flight: FlightPathResult;
+        position: [number, number, number];
+        bearingDeg: number;
+      }>({
+        id: "aircraft-nav-beacons",
+        data: visibleAircraftMarkers,
+        pickable: false,
+        radiusUnits: "pixels",
+        getPosition: (d) => d.position,
+        getRadius: (d) => (selectedCallsign === d.flight.callsign ? 5.2 : 3.2),
+        getFillColor: (d) => resolveJetColor(d.flight, 190),
+        updateTriggers: {
+          getFillColor: [viewMode, selectedCallsign],
+          getRadius: [selectedCallsign],
+        },
+      }),
+      new SimpleMeshLayer<{
+        flight: FlightPathResult;
+        position: [number, number, number];
+        bearingDeg: number;
+      }>({
+        id: "live-aircraft-3d-jets",
+        data: visibleAircraftMarkers,
+        mesh: JET_MESH,
+        pickable: true,
+        sizeScale: jetScaleMeters,
+        getPosition: (d) => d.position,
+        getOrientation: (d) => [0, -d.bearingDeg, 0],
+        getScale: (d) =>
+          selectedCallsign === d.flight.callsign ? [1.38, 1.38, 1.38] : [1, 1, 1],
+        getColor: (d) => resolveJetColor(d.flight),
+        onClick: (info) => {
+          if (info.object) {
+            const cs = info.object.flight.callsign;
+            onSelectCallsign(selectedCallsign === cs ? null : cs);
+          }
+        },
+        onHover: (info) => {
+          if (info.object) {
+            const f = info.object.flight;
+            setHoverInfo({
+              x: info.x,
+              y: info.y,
+              title: `${f.callsign} (${f.aircraft_type}) · ${f.origin} → ${f.destination}`,
+              lines: [
+                `Cruise FL${f.cruise_fl} · Static: ${f.static_status} · 4D-DAOS: ${f.daos_status}`,
+                f.reroute_note,
+                `Risk: ${f.unmitigated_risk_pc.toExponential(1)} → ${f.max_risk_pc.toExponential(1)}`,
+                `Saved: ${f.delay_saved_min} min · $${f.cost_saved_usd.toLocaleString()}`,
+              ],
+            });
+          } else {
+            setHoverInfo(null);
+          }
+        },
+        updateTriggers: {
+          getColor: [viewMode, selectedCallsign],
+          getScale: [selectedCallsign],
+        },
+      })
+    );
+
+    // 6. Jet-Stream Wind Field Vector Arrows
+    const windArrows = buildWindArrows(sim, windSpeedMultiplier, windDirOffsetDeg, verticalScale);
+    if (windArrows.length > 0) {
+      layers.push(
+        new PathLayer<[number, number, number][]>({
+          id: "jet-wind-arrows",
+          data: windArrows,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [56, 189, 248, 105],
+          getWidth: 1.6,
+        })
+      );
+    }
+
+    // 7. Pre-Breakup Rocket Entry Plasma Arc (glow + plasma + white-hot core)
+    if (sim.rocket_trajectory && sim.rocket_trajectory.length >= 2) {
+      const arcData = [
+        sim.rocket_trajectory.map(([lon, lat, alt]) => [
+          lon,
+          lat,
+          alt * verticalScale * 0.35,
+        ]),
+      ];
+      layers.push(
+        new PathLayer<[number, number, number][]>({
+          id: "rocket-pre-breakup-glow",
+          data: arcData,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [244, 63, 94, 48],
+          getWidth: 7.5,
+        }),
+        new PathLayer<[number, number, number][]>({
+          id: "rocket-pre-breakup-arc",
+          data: arcData,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [251, 113, 133, 215],
+          getWidth: 2.6,
+        }),
+        new PathLayer<[number, number, number][]>({
+          id: "rocket-pre-breakup-core",
+          data: arcData,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [255, 241, 242, 240],
+          getWidth: 1.2,
+        })
+      );
+    }
+
+    // 8. 60fps Multi-Layer Atmospheric Re-Entry Meteors, Curved Plasma Wakes & Sparks
+    const interpolatedMeteors = interpolateDebrisParticles(
+      sim.debris_frames,
+      currentTimeMin,
+      sim.scenario.heading_deg
+    );
+    const visibleMeteors = globeVisible
+      ? interpolatedMeteors.filter((m) =>
+          globeVisible(m.lon, m.lat, m.altM * verticalScale)
+        )
+      : interpolatedMeteors;
+
+    if (visibleMeteors.length > 0) {
+      const sparks = buildSheddingSparks(visibleMeteors, verticalScale, currentTimeMin);
+
+      layers.push(
+        new PathLayer<MeteorFragment>({
+          id: "meteor-wake-outer",
+          data: visibleMeteors,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (m) => buildCurvedMeteorWake(m, verticalScale, 1.0),
+          getColor: (m) =>
+            m.massClass === 3
+              ? [56, 189, 248, 42]
+              : [234, 88, 12, m.massClass === 0 ? 58 : 44],
+          getWidth: (m) =>
+            m.massClass === 0 ? 5.5 : m.massClass === 1 ? 3.8 : 2.4,
+          updateTriggers: {
+            getPath: [currentTimeMin, verticalScale],
+          },
+        }),
+        new PathLayer<MeteorFragment>({
+          id: "meteor-wake-fire",
+          data: visibleMeteors,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (m) => buildCurvedMeteorWake(m, verticalScale, 0.62),
+          getColor: (m) => {
+            if (m.massClass === 3) return [186, 230, 253, 155];
+            if (m.massClass === 0) return [251, 146, 60, 195];
+            return [251, 191, 36, 165];
+          },
+          getWidth: (m) =>
+            m.massClass === 0 ? 2.8 : m.massClass === 1 ? 2.0 : 1.4,
+          updateTriggers: {
+            getPath: [currentTimeMin, verticalScale],
+          },
+        }),
+        new PathLayer<MeteorFragment>({
+          id: "meteor-wake-core",
+          data: visibleMeteors,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (m) => buildCurvedMeteorWake(m, verticalScale, 0.28),
+          getColor: [255, 253, 242, 245],
+          getWidth: (m) =>
+            m.massClass === 0 ? 1.5 : m.massClass === 1 ? 1.1 : 0.9,
+          updateTriggers: {
+            getPath: [currentTimeMin, verticalScale],
+          },
+        })
+      );
+
+      if (sparks.length > 0) {
+        layers.push(
+          new ScatterplotLayer<[number, number, number]>({
+            id: "meteor-shedding-sparks",
+            data: sparks,
+            pickable: false,
+            radiusUnits: "pixels",
+            getPosition: (s) => s,
+            getRadius: 1.8,
+            getFillColor: [254, 240, 138, 225],
+          })
+        );
+      }
+
+      layers.push(
+        new IconLayer<MeteorFragment>({
+          id: "meteor-bolide-heads",
+          data: visibleMeteors,
+          pickable: false,
+          billboard: true,
+          iconAtlas: METEOR_ICON_ATLAS_URL,
+          iconMapping: METEOR_ICON_MAPPING,
+          sizeUnits: "pixels",
+          getPosition: (m) => [m.lon, m.lat, m.altM * verticalScale],
+          getIcon: (m) => m.kind,
+          getSize: (m) => {
+            const base =
+              m.massClass === 0
+                ? 26
+                : m.massClass === 1
+                ? 19
+                : m.massClass === 2
+                ? 14
+                : 12;
+            return base * m.flicker * Math.max(0.85, Math.min(1.15, m.altFactor));
+          },
+          getColor: [255, 255, 255, 245],
+          updateTriggers: {
+            getPosition: [currentTimeMin, verticalScale],
+            getSize: [currentTimeMin],
+          },
+        })
+      );
+    }
+
+    // 9. Breakup origin shockwave + glowing atmospheric burst beacon
+    const tip =
+      sim.rocket_trajectory && sim.rocket_trajectory.length > 0
+        ? sim.rocket_trajectory[sim.rocket_trajectory.length - 1]
+        : [
+            sim.scenario.breakup_lon,
+            sim.scenario.breakup_lat,
+            sim.scenario.default_breakup_alt_km * 1000,
+          ];
+    const shockPhase = currentTimeMin < 10 ? 14 + currentTimeMin * 2.4 : 20 + Math.sin(currentTimeMin * 2) * 2.5;
+    const shockAlpha = currentTimeMin < 10 ? Math.round(165 - currentTimeMin * 10) : 75;
+    const tipPos: [number, number, number] = [
+      tip[0],
+      tip[1],
+      tip[2] * verticalScale * 0.35,
+    ];
+    if (!globeVisible || globeVisible(tipPos[0], tipPos[1], tipPos[2])) {
+      layers.push(
+        new ScatterplotLayer({
+          id: "breakup-shockwave",
+          data: [{ pos: tipPos }],
+          pickable: false,
+          radiusUnits: "pixels",
+          filled: false,
+          stroked: true,
+          getPosition: (d: { pos: [number, number, number] }) => d.pos,
+          getRadius: shockPhase,
+          getLineColor: [253, 186, 116, shockAlpha],
+          lineWidthMinPixels: 1.6,
+          updateTriggers: {
+            getRadius: [currentTimeMin],
+            getLineColor: [currentTimeMin],
+          },
+        }),
+        new ScatterplotLayer({
+          id: "breakup-glow",
+          data: [{ pos: tipPos }],
+          pickable: false,
+          radiusUnits: "pixels",
+          getPosition: (d: { pos: [number, number, number] }) => d.pos,
+          getRadius: 12,
+          getFillColor: [249, 115, 22, 68],
+        }),
+        new ScatterplotLayer({
+          id: "breakup-beacon",
+          data: [{ pos: tipPos }],
+          radiusUnits: "pixels",
+          getPosition: (d: { pos: [number, number, number] }) => d.pos,
+          getRadius: 5.5,
+          getFillColor: [255, 251, 235, 250],
+          getLineColor: [244, 63, 94, 240],
+          stroked: true,
+          lineWidthMinPixels: 2.0,
+        })
+      );
+    }
+
+    // 10. Breakup Callout + Aligned Vertical Altitude Ladder (Zero Overlap)
+    const skyLabels: {
+      position: [number, number, number];
+      text: string;
+      borderColor: [number, number, number, number];
+      textColor: [number, number, number, number];
+      pixelOffset: [number, number];
+      anchor: "start" | "middle";
+    }[] = [
+      {
+        position: [tip[0], tip[1], tip[2] * verticalScale * 0.35 + 4500],
+        text: `BREAKUP · ${Math.round(tip[2] / 1000)} KM`,
+        borderColor: [244, 63, 94, 160],
+        textColor: [253, 164, 175, 255],
+        pixelOffset: [0, -14],
+        anchor: "middle",
+      },
+    ];
+
+    const ladderLeaders: [number, number, number][][] = [];
+    if (viewMode !== "static" && !isGlobeMode) {
+      const activeForLabels = sim.hazard_slices
+        .filter((sl) => sl.time_min === frameTimeDiscrete && sl.polygon_lonlat.length >= 3)
+        .sort((a, b) => b.upper_m - a.upper_m);
+
+      if (activeForLabels.length > 0) {
+        const reopenByBand = new Map(
+          sim.band_reopen_schedule.map((b) => [b.band_id, b.reopen_min])
+        );
+        let maxLon = -Infinity;
+        let latSum = 0;
+        let latCount = 0;
+        for (const sl of activeForLabels) {
+          for (const [lo, la] of sl.polygon_lonlat) {
+            if (lo > maxLon) maxLon = lo;
+            latSum += la;
+            latCount++;
+          }
+        }
+        const ladderLon = maxLon + 0.55;
+        const ladderLat = latCount > 0 ? latSum / latCount : sim.scenario.breakup_lat;
+        let minMidZ = Infinity;
+        let maxMidZ = -Infinity;
+
+        for (const sl of activeForLabels) {
+          let edgeLon = -Infinity;
+          let edgeLat = ladderLat;
+          for (const [lo, la] of sl.polygon_lonlat) {
+            if (lo > edgeLon) {
+              edgeLon = lo;
+              edgeLat = la;
+            }
+          }
+          const midZ = ((sl.lower_m + sl.upper_m) * 0.5) * verticalScale;
+          if (midZ < minMidZ) minMidZ = midZ;
+          if (midZ > maxMidZ) maxMidZ = midZ;
+
+          ladderLeaders.push([
+            [edgeLon, edgeLat, midZ],
+            [ladderLon, ladderLat, midZ],
+          ]);
+
+          const style = getSliceVisualStyle(sl);
+          const reopenMin = reopenByBand.get(sl.band_id) ?? 60;
+          skyLabels.push({
+            position: [ladderLon, ladderLat, midZ],
+            text: `${sl.band_label} · T+${reopenMin}m`,
+            borderColor: [style.ceilingLine[0], style.ceilingLine[1], style.ceilingLine[2], 125],
+            textColor: [228, 228, 231, 245],
+            pixelOffset: [8, 0],
+            anchor: "start",
+          });
+        }
+
+        if (activeForLabels.length >= 2 && Number.isFinite(minMidZ) && Number.isFinite(maxMidZ)) {
+          ladderLeaders.push([
+            [ladderLon, ladderLat, minMidZ],
+            [ladderLon, ladderLat, maxMidZ],
+          ]);
+        }
+      }
+    }
+
+    if (ladderLeaders.length > 0) {
+      layers.push(
+        new PathLayer<[number, number, number][]>({
+          id: "altitude-ladder-leaders",
+          data: ladderLeaders,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [244, 244, 245, 95],
+          getWidth: 1.0,
+        })
+      );
+    }
+
+    const visibleSkyLabels = globeVisible
+      ? skyLabels.filter((l) => globeVisible(l.position[0], l.position[1], l.position[2]))
+      : skyLabels;
+
+    layers.push(
+      new TextLayer<{
+        position: [number, number, number];
+        text: string;
+        borderColor: [number, number, number, number];
+        textColor: [number, number, number, number];
+        pixelOffset: [number, number];
+        anchor: "start" | "middle";
+      }>({
+        id: "sky-callout-labels",
+        data: visibleSkyLabels,
+        pickable: false,
+        billboard: true,
+        sizeUnits: "pixels",
+        getPosition: (d) => d.position,
+        getPixelOffset: (d) => d.pixelOffset,
+        getTextAnchor: (d) => d.anchor,
+        getText: (d) => d.text,
+        getSize: 10,
+        getColor: (d) => d.textColor,
+        fontFamily: "JetBrains Mono, monospace",
+        fontWeight: 600,
+        background: true,
+        getBackgroundColor: [10, 10, 12, 225],
+        backgroundPadding: [5, 2],
+        getBorderColor: (d) => d.borderColor,
+        getBorderWidth: 1,
+      })
+    );
+
+    // 11. Space / LEO Orbital Domain Layers (active in Globe zoom or <= 4.1)
+    if (showSpaceLayer && (isGlobeMode || mapZoom <= 4.1)) {
+      const activeCatalog = spaceCatalog.length > 0 ? spaceCatalog : SPACE_CATALOG;
+      const propagatedAll = activeCatalog.map((obj) =>
+        propagateSpaceObject(obj, currentTimeMin)
+      );
+      const visibleSpaceObjects = globeVisible
+        ? propagatedAll.filter((s) => globeVisible(s.lon, s.lat, s.altMetersVisual))
+        : propagatedAll;
+
+      const orbitRingSegments: OrbitRingPath[] = [];
+      for (const obj of activeCatalog) {
+        if (!obj.showOrbitRing) continue;
+        orbitRingSegments.push(...buildOrbitRingSegments(obj, currentTimeMin, globeVisible));
+      }
+
+      if (orbitRingSegments.length > 0) {
+        layers.push(
+          new PathLayer<OrbitRingPath>({
+            id: "space-orbit-rings",
+            data: orbitRingSegments,
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d.path,
+            getWidth: (d) =>
+              d.kind === "station" ? 1.6 : d.kind === "debris" ? 1.0 : 0.9,
+            getColor: (d) => {
+              if (d.kind === "station") return [34, 211, 238, 125];
+              if (d.kind === "debris") return [251, 113, 133, 75];
+              return [96, 165, 250, 65];
+            },
+          })
+        );
+      }
+
+      if (pdamGhostObjects && pdamGhostObjects.length > 0) {
+        const ghostRings: OrbitRingPath[] = [];
+        for (const ghostObj of pdamGhostObjects) {
+          ghostRings.push(...buildOrbitRingSegments(ghostObj, currentTimeMin, globeVisible));
+        }
+        if (ghostRings.length > 0) {
+          layers.push(
+            new PathLayer<OrbitRingPath>({
+              id: "space-pdam-ghost-ring",
+              data: ghostRings,
+              pickable: false,
+              widthUnits: "pixels",
+              getPath: (d) => d.path,
+              getColor: [251, 191, 36, 125],
+              getWidth: 1.4,
+            })
+          );
+        }
+      }
+
+      const spaceTrails: SpaceTrailSegment[] = [];
+      for (const obj of activeCatalog) {
+        const trailDeg = obj.kind === "station" || obj.kind === "satellite" ? 14 : 9;
+        spaceTrails.push(...buildSpaceMotionTrail(obj, currentTimeMin, trailDeg, globeVisible));
+      }
+      if (spaceTrails.length > 0) {
+        layers.push(
+          new PathLayer<SpaceTrailSegment>({
+            id: "space-motion-trails",
+            data: spaceTrails,
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d.path,
+            getWidth: (d) =>
+              d.kind === "station" ? 2.4 : d.kind === "satellite" ? 1.8 : 1.2,
+            getColor: (d) => {
+              if (d.kind === "station") return [34, 211, 238, 215];
+              if (d.kind === "debris") return [251, 113, 133, 185];
+              return [125, 211, 252, 165];
+            },
+          })
+        );
+      }
+
+      const nadirAssets = visibleSpaceObjects.filter(
+        (s) => s.obj.kind === "station" || s.obj.kind === "satellite"
+      );
+      if (nadirAssets.length > 0) {
+        const swathCircles: [number, number, number][][] = [];
+        const swathBeams: { path: [number, number, number][]; color: [number, number, number, number] }[] = [];
+        for (const s of nadirAssets) {
+          const rDeg = s.obj.kind === "station" ? 2.4 : 3.0;
+          const circle = buildGroundSwathCircle(s.lon, s.lat, rDeg, 28);
+          const spansDateline = circle.some((pt) => Math.abs(pt[0] - s.lon) > 120);
+          if (!spansDateline) {
+            swathCircles.push(circle);
+            for (const cornerIdx of [0, 7, 14, 21]) {
+              swathBeams.push({
+                path: [
+                  [s.lon, s.lat, s.altMetersVisual],
+                  circle[cornerIdx],
+                ],
+                color: [34, 211, 238, 75],
+              });
+            }
+          }
+          swathBeams.push({
+            path: [
+              [s.lon, s.lat, s.altMetersVisual],
+              [s.lon, s.lat, 0],
+            ],
+            color: [34, 211, 238, 130],
+          });
+        }
+
+        if (swathCircles.length > 0) {
+          layers.push(
+            new PolygonLayer<[number, number, number][]>({
+              id: "space-ground-swath-fills",
+              data: swathCircles,
+              extruded: false,
+              filled: true,
+              stroked: false,
+              pickable: false,
+              getPolygon: (d) => d,
+              getFillColor: [34, 211, 238, 18],
+            }),
+            new PathLayer<[number, number, number][]>({
+              id: "space-ground-footprints",
+              data: swathCircles,
+              pickable: false,
+              widthUnits: "pixels",
+              getPath: (d) => d,
+              getColor: [34, 211, 238, 155],
+              getWidth: 1.3,
+            })
+          );
+        }
+
+        layers.push(
+          new PathLayer<{
+            path: [number, number, number][];
+            color: [number, number, number, number];
+          }>({
+            id: "space-nadir-beams",
+            data: swathBeams,
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d.path,
+            getColor: (d) => d.color,
+            getWidth: 1.0,
+          })
+        );
+      }
+
+      const reentryArc = buildLaunchToOrbitArc(
+        sim.scenario.breakup_lat,
+        sim.scenario.breakup_lon,
+        sim.scenario.heading_deg
+      );
+      const visibleReentryArc = globeVisible
+        ? reentryArc.filter((pt) => globeVisible(pt[0], pt[1], pt[2]))
+        : reentryArc;
+      if (visibleReentryArc.length >= 2) {
+        layers.push(
+          new PathLayer<[number, number, number][]>({
+            id: "space-reentry-corridor",
+            data: [visibleReentryArc],
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d,
+            getColor: [244, 114, 182, 225],
+            getWidth: 2.8,
+          })
+        );
+      }
+
+      const conjunction = screenOrbitalConjunctions(propagatedAll, reentryArc);
+      const conjKey = conjunction
+        ? `${conjunction.assetId}|${conjunction.status}|${Math.round(conjunction.missDistanceKm / 10)}`
+        : "none";
+      if (conjKey !== prevConjKeyRef.current) {
+        prevConjKeyRef.current = conjKey;
+        onConjunctionRef.current?.(conjunction);
+      }
+      if (
+        conjunction &&
+        conjunction.missDistanceKm < 1200 &&
+        (!globeVisible ||
+          (globeVisible(
+            conjunction.arcPos[0],
+            conjunction.arcPos[1],
+            conjunction.arcPos[2]
+          ) &&
+            globeVisible(
+              conjunction.assetPos[0],
+              conjunction.assetPos[1],
+              conjunction.assetPos[2]
+            )))
+      ) {
+        layers.push(
+          new PathLayer<[number, number, number][]>({
+            id: "space-conjunction-line",
+            data: [[conjunction.arcPos, conjunction.assetPos]],
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d,
+            getColor:
+              conjunction.status === "ALERT"
+                ? [244, 63, 94, 240]
+                : [251, 191, 36, 210],
+            getWidth: 2.0,
+          })
+        );
+      }
+
+      const stations = visibleSpaceObjects.filter((s) => s.obj.kind === "station");
+      const satellites = visibleSpaceObjects.filter((s) => s.obj.kind === "satellite");
+      const constellation = visibleSpaceObjects.filter((s) => s.obj.kind === "constellation");
+      const debris = visibleSpaceObjects.filter((s) => s.obj.kind === "debris");
+
+      const zoomFactor = Math.pow(2, 1.55 - mapZoom);
+      const stationScale = Math.max(30000, Math.min(440000, 240000 * zoomFactor));
+      const satelliteScale = Math.max(22000, Math.min(310000, 165000 * zoomFactor));
+      const constellationScale = Math.max(10000, Math.min(150000, 78000 * zoomFactor));
+      const debrisScale = Math.max(10000, Math.min(145000, 74000 * zoomFactor));
+
+      const handleSpaceHover = (info: {
+        x: number;
+        y: number;
+        object?: PropagatedSpaceObject;
+      }) => {
+        if (info.object) {
+          const s = info.object;
+          setHoverInfo({
+            x: info.x,
+            y: info.y,
+            title: `${s.obj.name} · ${s.obj.operator}`,
+            lines: [
+              `LEO Shell: ${Math.round(s.obj.altKm)} km · Incl: ${s.obj.inclinationDeg.toFixed(1)}°`,
+              `Orbital Velocity: ${s.speedKmS.toFixed(2)} km/s · Period: ${s.obj.periodMin.toFixed(1)} min`,
+              s.obj.riskNote,
+            ],
+          });
+        } else {
+          setHoverInfo(null);
+        }
+      };
+
+      if (stations.length > 0) {
+        layers.push(
+          new SimpleMeshLayer<PropagatedSpaceObject>({
+            id: "space-mesh-stations",
+            data: stations,
+            mesh: STATION_MESH,
+            pickable: true,
+            sizeScale: stationScale,
+            getPosition: (d) => [d.lon, d.lat, d.altMetersVisual],
+            getOrientation: (d) => [0, -d.headingDeg, 0],
+            getColor: [255, 255, 255, 255],
+            onHover: handleSpaceHover,
+            updateTriggers: {
+              getPosition: [currentTimeMin],
+              getOrientation: [currentTimeMin],
+            },
+          })
+        );
+      }
+
+      if (satellites.length > 0) {
+        layers.push(
+          new SimpleMeshLayer<PropagatedSpaceObject>({
+            id: "space-mesh-satellites",
+            data: satellites,
+            mesh: SATELLITE_MESH,
+            pickable: true,
+            sizeScale: satelliteScale,
+            getPosition: (d) => [d.lon, d.lat, d.altMetersVisual],
+            getOrientation: (d) => [0, -d.headingDeg, 0],
+            getColor: [255, 255, 255, 255],
+            onHover: handleSpaceHover,
+            updateTriggers: {
+              getPosition: [currentTimeMin],
+              getOrientation: [currentTimeMin],
+            },
+          })
+        );
+      }
+
+      if (constellation.length > 0) {
+        layers.push(
+          new SimpleMeshLayer<PropagatedSpaceObject>({
+            id: "space-mesh-constellation",
+            data: constellation,
+            mesh: CONSTELLATION_MESH,
+            pickable: true,
+            sizeScale: constellationScale,
+            getPosition: (d) => [d.lon, d.lat, d.altMetersVisual],
+            getOrientation: (d) => [0, -d.headingDeg, 0],
+            getColor: [255, 255, 255, 255],
+            onHover: handleSpaceHover,
+            updateTriggers: {
+              getPosition: [currentTimeMin],
+              getOrientation: [currentTimeMin],
+            },
+          })
+        );
+      }
+
+      if (debris.length > 0) {
+        layers.push(
+          new ScatterplotLayer<PropagatedSpaceObject>({
+            id: "space-debris-reticles",
+            data: debris,
+            pickable: false,
+            radiusUnits: "pixels",
+            filled: false,
+            stroked: true,
+            lineWidthMinPixels: 1.0,
+            getPosition: (d) => [d.lon, d.lat, d.altMetersVisual],
+            getRadius: 7.5,
+            getLineColor: [251, 113, 133, 150],
+            updateTriggers: {
+              getPosition: [currentTimeMin],
+            },
+          }),
+          new SimpleMeshLayer<PropagatedSpaceObject>({
+            id: "space-mesh-debris",
+            data: debris,
+            mesh: DEBRIS_MESH,
+            pickable: true,
+            sizeScale: debrisScale,
+            getPosition: (d) => [d.lon, d.lat, d.altMetersVisual],
+            getOrientation: (d) => [
+              (currentTimeMin * 45 + d.obj.phase0Deg) % 360,
+              -d.headingDeg,
+              (currentTimeMin * 65 + d.obj.raanDeg) % 360,
+            ],
+            getColor: [255, 255, 255, 255],
+            onHover: handleSpaceHover,
+            updateTriggers: {
+              getPosition: [currentTimeMin],
+              getOrientation: [currentTimeMin],
+            },
+          })
+        );
+      }
+
+      const stationLabels = visibleSpaceObjects.filter(
+        (s) =>
+          s.obj.kind === "station" ||
+          s.obj.id === "HST" ||
+          s.obj.id === "S2A" ||
+          s.obj.id === "DEB-1-1"
+      );
+      if (stationLabels.length > 0) {
+        layers.push(
+          new TextLayer<PropagatedSpaceObject>({
+            id: "space-station-labels",
+            data: stationLabels,
+            pickable: false,
+            billboard: true,
+            sizeUnits: "pixels",
+            getPosition: (d) => [d.lon, d.lat, d.altMetersVisual],
+            getPixelOffset: [0, -26],
+            getText: (d) =>
+              d.obj.id === "DEB-1-1"
+                ? "LEO DEBRIS SHELL"
+                : `${d.obj.id} · ${Math.round(d.obj.altKm)}km`,
+            getSize: 9.5,
+            getColor: (d) =>
+              d.obj.kind === "debris"
+                ? [253, 164, 175, 240]
+                : [165, 243, 252, 245],
+            fontFamily: "JetBrains Mono, monospace",
+            fontWeight: 700,
+            background: true,
+            getBackgroundColor: [4, 9, 22, 200],
+            backgroundPadding: [4, 2],
+            getBorderColor: (d) =>
+              d.obj.kind === "debris"
+                ? [244, 63, 94, 150]
+                : [34, 211, 238, 150],
+            getBorderWidth: 1,
+          })
+        );
+      }
+    } else if (prevConjKeyRef.current !== "none") {
+      prevConjKeyRef.current = "none";
+      onConjunctionRef.current?.(null);
+    }
+
+    overlayRef.current.setProps({ layers: layers as never[] });
+  }, [
+    sim,
+    frameTimeDiscrete,
+    currentTimeMin,
+    viewMode,
+    selectedCallsign,
+    onSelectCallsign,
+    windSpeedMultiplier,
+    windDirOffsetDeg,
+    globalPlanes,
+    showGlobalPlanes,
+    dropPinMode,
+    verticalScale,
+    cameraPitch,
+    cameraBearing,
+    mapZoom,
+    isGlobeMode,
+    mapCenter,
+    showSpaceLayer,
+    spaceCatalog,
+    heldBandIds,
+    sensorLockFactor,
+    pdamGhostObjects,
+  ]);
+
+  return (
+    <div
+      className={`map-container ${isGlobeMode ? "is-globe" : ""}`}
+      style={{
+        cursor: dropPinMode ? "crosshair" : orbitDragMode ? "move" : "grab",
+      }}
+    >
+      <div ref={containerRef} style={{ width: "100%", height: "100%" }} />
+      {hoverInfo && (
+        <div
+          className="deck-tooltip"
+          style={{
+            left: Math.min(window.innerWidth - 280, hoverInfo.x + 14),
+            top: Math.max(12, hoverInfo.y - 12),
+          }}
+        >
+          <div style={{ fontWeight: 600, marginBottom: 4, color: "#f4f4f5" }}>
+            {hoverInfo.title}
+          </div>
+          {hoverInfo.lines.map((line, i) => (
+            <div key={i} style={{ color: "#a1a1aa", lineHeight: 1.38 }}>
+              {line}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

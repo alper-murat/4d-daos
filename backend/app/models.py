@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+from typing import Literal
+from pydantic import BaseModel, Field
+
+
+class SimulationRequest(BaseModel):
+    scenario_id: Literal["caribbean_breakup", "iberian_reentry", "cape_canaveral_abort", "custom_global"] = "caribbean_breakup"
+    engine: Literal["surrogate", "monte_carlo"] = "surrogate"
+    wind_speed_multiplier: float = Field(1.0, ge=0.4, le=2.2)
+    wind_dir_offset_deg: float = Field(0.0, ge=-60.0, le=60.0)
+    breakup_alt_km: float = Field(68.0, ge=45.0, le=90.0)
+    uncertainty_scale: float = Field(1.0, ge=0.8, le=2.5)
+    risk_threshold_pc: float = Field(1e-7, ge=1e-9, le=1e-5)
+    use_live_wind: bool = False
+    use_live_flights: bool = False
+    num_fragments: int = Field(2400, ge=500, le=5000)
+    custom_breakup_lat: float | None = Field(None, ge=-70.0, le=70.0)
+    custom_breakup_lon: float | None = Field(None, ge=-180.0, le=180.0)
+    custom_heading_deg: float | None = Field(None, ge=0.0, le=360.0)
+
+
+class WindLayer(BaseModel):
+    alt_m: float
+    u_ms: float
+    v_ms: float
+    speed_kt: float
+    dir_deg: float
+
+
+class HazardSlice(BaseModel):
+    time_min: int
+    band_id: str
+    band_label: str
+    lower_fl: int
+    upper_fl: int
+    lower_m: float
+    upper_m: float
+    polygon_lonlat: list[list[float]]
+    area_km2: float
+    active_fragments: int
+    peak_risk_pc: float
+    conformal_margin_km: float
+
+
+class BandReopenInfo(BaseModel):
+    band_id: str
+    band_label: str
+    lower_fl: int
+    upper_fl: int
+    first_active_min: int | None
+    reopen_min: int
+    closed_duration_min: int
+    peak_area_km2: float
+
+
+class DebrisParticleFrame(BaseModel):
+    time_min: int
+    # Each point: [lon, lat, alt_m, mass_class_int]
+    points: list[list[float]]
+
+
+class FlightPathResult(BaseModel):
+    callsign: str
+    airline: str
+    aircraft_type: str
+    origin: str
+    destination: str
+    cruise_fl: int
+    static_status: Literal["CLEAR", "BLOCKED"]
+    daos_status: Literal["CLEAR", "REROUTED", "HELD"]
+    reroute_type: Literal["NONE", "VERTICAL_STEP", "SPEED_SHIFT", "LATERAL_DETOUR", "HOLD_RELEASE"]
+    reroute_note: str
+    delay_saved_min: float
+    fuel_saved_kg: float
+    cost_saved_usd: float
+    # Each waypoint: [lon, lat, alt_m, time_min]
+    original_path_4d: list[list[float]]
+    daos_path_4d: list[list[float]]
+    max_risk_pc: float
+    unmitigated_risk_pc: float = 0.0
+
+
+class EconomicsSummary(BaseModel):
+    total_flights: int
+    static_blocked_flights: int
+    daos_clear_flights: int
+    daos_rerouted_flights: int
+    daos_held_flights: int
+    flights_kept_operational: int
+    static_area_km2: float
+    daos_peak_area_km2: float
+    daos_avg_area_km2: float
+    volume_hours_static: float
+    volume_hours_daos: float
+    volume_hours_saved_pct: float
+    delay_minutes_saved: float
+    fuel_saved_kg: float
+    fuel_cost_saved_usd: float
+    co2_saved_kg: float
+    total_economic_savings_usd: float
+    max_aircraft_risk_pc: float
+
+
+class EngineMetrics(BaseModel):
+    engine_used: Literal["surrogate", "monte_carlo"]
+    compute_time_ms: float
+    monte_carlo_baseline_ms: float
+    speedup_factor: float
+    conformal_coverage_pct: float
+    conformal_margin_km: float
+    wind_source: str
+    flight_source: str = "cached-adsb-corridor"
+    risk_threshold_pc: float = 1e-7
+
+
+class MapViewConfig(BaseModel):
+    latitude: float
+    longitude: float
+    zoom: float
+    pitch: float
+    bearing: float
+
+
+class ScenarioSummary(BaseModel):
+    scenario_id: Literal["caribbean_breakup", "iberian_reentry", "cape_canaveral_abort", "custom_global"]
+    name: str
+    subtitle: str
+    fir_codes: str
+    breakup_lat: float
+    breakup_lon: float
+    default_breakup_alt_km: float
+    heading_deg: float
+    initial_speed_ms: float
+    initial_vz_ms: float
+    map_view: MapViewConfig
+
+
+class SimulationResponse(BaseModel):
+    scenario: ScenarioSummary
+    static_closure_polygon: list[list[float]]
+    rocket_trajectory: list[list[float]] = Field(default_factory=list)
+    hazard_slices: list[HazardSlice]
+    band_reopen_schedule: list[BandReopenInfo]
+    debris_frames: list[DebrisParticleFrame]
+    flights: list[FlightPathResult]
+    economics: EconomicsSummary
+    engine_metrics: EngineMetrics
+    wind_profile: list[WindLayer]
+
+
+class NotamResponse(BaseModel):
+    notam_text: str
+    aixm_geojson: dict
+
+
+class GlobalPlanesResponse(BaseModel):
+    source: str
+    timestamp_utc: str
+    total_airborne: int
+    returned_count: int
+    planes: list[list]
+
+
+class SpaceObjectRecord(BaseModel):
+    id: str
+    norad_id: int
+    name: str
+    kind: Literal["station", "satellite", "constellation", "debris"]
+    alt_km: float
+    inclination_deg: float
+    raan_deg: float
+    phase0_deg: float
+    period_min: float
+    velocity_kms: float
+    operator: str
+    risk_note: str
+    show_orbit_ring: bool = False
+
+
+class SpaceCatalogResponse(BaseModel):
+    source: str
+    timestamp_utc: str
+    count: int
+    objects: list[SpaceObjectRecord]
+
+
+class BandQuantileMetric(BaseModel):
+    band_id: str
+    band_label: str
+    conformal_q_km: float
+
+
+class CalibrationCurvePoint(BaseModel):
+    nominal_pct: float
+    empirical_pct: float
+
+
+class SurrogateValidationResponse(BaseModel):
+    is_loaded: bool
+    empirical_coverage_pct: float
+    target_coverage_pct: float
+    mc_baseline_ms: float
+    trained_scenarios: list[str]
+    band_quantiles_km: list[BandQuantileMetric]
+    calibration_curve: list[CalibrationCurvePoint]

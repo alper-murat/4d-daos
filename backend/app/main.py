@@ -1,0 +1,371 @@
+from __future__ import annotations
+
+from collections import OrderedDict
+import io
+import struct
+import time
+import zlib
+import httpx
+import numpy as np
+from PIL import Image
+from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi.middleware.cors import CORSMiddleware
+
+from .airspace import (
+    BASE_MARGIN_KM,
+    build_4d_hazard_slices,
+    compute_band_reopen_schedule,
+    risk_threshold_margin_multiplier,
+)
+from .global_traffic import global_traffic_cache
+from .ml_surrogate import surrogate_engine
+from .models import (
+    EngineMetrics,
+    GlobalPlanesResponse,
+    NotamResponse,
+    ScenarioSummary,
+    SimulationRequest,
+    SimulationResponse,
+    SpaceCatalogResponse,
+    SurrogateValidationResponse,
+    WindLayer,
+)
+from .notam import build_digital_notam
+from .physics import run_monte_carlo_dispersion
+from .scenarios import (
+    SCENARIOS,
+    build_custom_scenario,
+    build_rocket_trajectory,
+    fetch_live_opensky_flights,
+    fetch_live_wind_at_coords,
+    fetch_live_wind_profile,
+    get_scenario,
+)
+from .space_catalog import space_catalog_cache
+from .traffic import evaluate_traffic_and_economics
+
+
+app = FastAPI(
+    title="4D-DAOS API",
+    description="4D Dynamic Airspace Optimization System for rocket anomalies & uncontrolled reentries",
+    version="1.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def _run_simulation(req: SimulationRequest) -> SimulationResponse:
+    is_custom = (
+        req.scenario_id == "custom_global"
+        or (req.custom_breakup_lat is not None and req.custom_breakup_lon is not None)
+    )
+
+    if is_custom:
+        lat = req.custom_breakup_lat if req.custom_breakup_lat is not None else 41.0
+        lon = req.custom_breakup_lon if req.custom_breakup_lon is not None else 29.0
+        hdg = req.custom_heading_deg if req.custom_heading_deg is not None else 85.0
+        scenario = build_custom_scenario(
+            lat=lat,
+            lon=lon,
+            heading_deg=hdg,
+            breakup_alt_km=req.breakup_alt_km,
+        )
+        if req.use_live_wind:
+            wind_profile, wind_source = fetch_live_wind_at_coords(lat, lon)
+        else:
+            wind_profile = list(scenario.cached_wind)
+            wind_source = "cached-jet-profile"
+        flights_override, flight_source = global_traffic_cache.extract_corridor_flights(
+            lat, lon, max_flights=90, allow_synthetic_fallback=True
+        )
+        use_surrogate = False
+    else:
+        scenario = get_scenario(req.scenario_id)
+        if req.use_live_wind:
+            wind_profile, wind_source = fetch_live_wind_profile(req.scenario_id)
+        else:
+            wind_profile = list(scenario.cached_wind)
+            wind_source = "cached-noaa-profile"
+
+        if req.use_live_flights:
+            flights_override, flight_source = global_traffic_cache.extract_corridor_flights(
+                scenario.summary.breakup_lat,
+                scenario.summary.breakup_lon,
+                max_flights=90,
+                allow_synthetic_fallback=False,
+            )
+            if not flights_override:
+                flights_override, flight_source = fetch_live_opensky_flights(req.scenario_id)
+        else:
+            flights_override, flight_source = None, "cached-adsb-corridor"
+
+        use_surrogate = (
+            req.engine == "surrogate"
+            and surrogate_engine.is_loaded
+            and req.scenario_id in ("caribbean_breakup", "iberian_reentry")
+        )
+
+    if use_surrogate:
+        (
+            slices,
+            static_poly,
+            static_area_km2,
+            particle_frames,
+            ml_ms,
+            mc_baseline_ms,
+            coverage_pct,
+            mean_margin_km,
+        ) = surrogate_engine.predict(
+            scenario=scenario,
+            wind_profile=wind_profile,
+            wind_speed_multiplier=req.wind_speed_multiplier,
+            wind_dir_offset_deg=req.wind_dir_offset_deg,
+            breakup_alt_km=req.breakup_alt_km,
+            uncertainty_scale=req.uncertainty_scale,
+            risk_threshold_pc=req.risk_threshold_pc,
+        )
+        speedup = round(mc_baseline_ms / max(0.5, ml_ms), 1)
+        engine_metrics = EngineMetrics(
+            engine_used="surrogate",
+            compute_time_ms=ml_ms,
+            monte_carlo_baseline_ms=mc_baseline_ms,
+            speedup_factor=speedup,
+            conformal_coverage_pct=coverage_pct,
+            conformal_margin_km=mean_margin_km,
+            wind_source=wind_source,
+            flight_source=flight_source,
+            risk_threshold_pc=req.risk_threshold_pc,
+        )
+    else:
+        t0 = time.perf_counter()
+        mc_frags = min(req.num_fragments, 1800) if is_custom else req.num_fragments
+        phys = run_monte_carlo_dispersion(
+            scenario=scenario,
+            wind_profile=wind_profile,
+            wind_speed_multiplier=req.wind_speed_multiplier,
+            wind_dir_offset_deg=req.wind_dir_offset_deg,
+            breakup_alt_km=req.breakup_alt_km,
+            uncertainty_scale=req.uncertainty_scale,
+            num_fragments=mc_frags,
+        )
+        slices, static_poly, static_area_km2 = build_4d_hazard_slices(
+            phys,
+            uncertainty_scale=req.uncertainty_scale,
+            risk_threshold_pc=req.risk_threshold_pc,
+        )
+        mc_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        particle_frames = phys.particle_frames
+        margin_km = round(
+            BASE_MARGIN_KM * req.uncertainty_scale * risk_threshold_margin_multiplier(req.risk_threshold_pc),
+            2,
+        )
+        engine_metrics = EngineMetrics(
+            engine_used="monte_carlo",
+            compute_time_ms=mc_ms,
+            monte_carlo_baseline_ms=mc_ms,
+            speedup_factor=1.0,
+            conformal_coverage_pct=99.0,
+            conformal_margin_km=margin_km,
+            wind_source=wind_source,
+            flight_source=flight_source,
+            risk_threshold_pc=req.risk_threshold_pc,
+        )
+
+    reopen_schedule = compute_band_reopen_schedule(slices)
+    flights, economics = evaluate_traffic_and_economics(
+        scenario=scenario,
+        slices=slices,
+        static_polygon_lonlat=static_poly,
+        static_area_km2=static_area_km2,
+        flights_override=flights_override,
+        risk_threshold_pc=req.risk_threshold_pc,
+    )
+    rocket_traj = build_rocket_trajectory(scenario, req.breakup_alt_km)
+
+    return SimulationResponse(
+        scenario=scenario.summary,
+        static_closure_polygon=static_poly,
+        rocket_trajectory=rocket_traj,
+        hazard_slices=slices,
+        band_reopen_schedule=reopen_schedule,
+        debris_frames=particle_frames,
+        flights=flights,
+        economics=economics,
+        engine_metrics=engine_metrics,
+        wind_profile=wind_profile,
+    )
+
+
+@app.get("/api/health")
+def health() -> dict:
+    return {
+        "status": "ok",
+        "surrogate_loaded": surrogate_engine.is_loaded,
+        "scenarios": list(SCENARIOS.keys()),
+    }
+
+
+@app.get("/api/scenarios", response_model=list[ScenarioSummary])
+def list_scenarios() -> list[ScenarioSummary]:
+    return [s.summary for s in SCENARIOS.values()]
+
+
+@app.post("/api/simulate", response_model=SimulationResponse)
+def simulate(req: SimulationRequest) -> SimulationResponse:
+    try:
+        return _run_simulation(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/notam", response_model=NotamResponse)
+def export_notam(req: SimulationRequest) -> NotamResponse:
+    sim = _run_simulation(req)
+    return build_digital_notam(sim)
+
+
+@app.get("/api/live-wind/{scenario_id}")
+def get_live_wind(scenario_id: str) -> dict:
+    try:
+        layers, source = fetch_live_wind_profile(scenario_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "scenario_id": scenario_id,
+        "wind_source": source,
+        "wind_profile": [WindLayer.model_validate(w).model_dump() for w in layers],
+    }
+
+
+@app.get("/api/live-flights/{scenario_id}")
+def get_live_flights(scenario_id: str) -> dict:
+    try:
+        flights, source = fetch_live_opensky_flights(scenario_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "scenario_id": scenario_id,
+        "flight_source": source,
+        "count": len(flights),
+    }
+
+
+@app.get("/api/global-planes", response_model=GlobalPlanesResponse)
+def get_global_planes(
+    limit: int = Query(3500, ge=100, le=10000),
+    force_refresh: bool = False,
+) -> dict:
+    return global_traffic_cache.get_global_planes(limit=limit, force_refresh=force_refresh)
+
+
+@app.get("/api/space/live", response_model=SpaceCatalogResponse)
+def get_live_space_catalog(force_refresh: bool = False) -> dict:
+    return space_catalog_cache.get_catalog(force_refresh=force_refresh)
+
+
+@app.get("/api/surrogate/validation", response_model=SurrogateValidationResponse)
+def get_surrogate_validation() -> dict:
+    return surrogate_engine.get_validation_summary()
+
+
+def _make_zero_terrarium_png() -> bytes:
+    """Create a valid 1x1 RGB PNG encoding 0 m elevation in Terrarium format (128, 0, 0)."""
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    raw_scanline = b"\x00\x80\x00\x00"  # filter=0, R=128, G=0, B=0
+    idat = zlib.compress(raw_scanline)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+
+
+_NEUTRAL_TERRARIUM_PNG = _make_zero_terrarium_png()
+_TERRAIN_CACHE: OrderedDict[tuple[int, int, int], bytes] = OrderedDict()
+_TERRAIN_CACHE_MAX = 600
+_TERRAIN_HTTP_CLIENT: httpx.AsyncClient | None = None
+
+
+def _get_terrain_client() -> httpx.AsyncClient:
+    global _TERRAIN_HTTP_CLIENT
+    if _TERRAIN_HTTP_CLIENT is None:
+        _TERRAIN_HTTP_CLIENT = httpx.AsyncClient(timeout=6.0)
+    return _TERRAIN_HTTP_CLIENT
+
+
+def _clamp_sea_level_terrarium(png_bytes: bytes) -> bytes:
+    """Clamp underwater ocean bathymetry (< 0 m) to exact sea level (128, 0, 0) so oceans stay flat."""
+    img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+    arr = np.asarray(img, dtype=np.uint8).copy()
+    underwater = arr[:, :, 0] < 128
+    if np.any(underwater):
+        arr[underwater] = (128, 0, 0)
+    out = io.BytesIO()
+    Image.fromarray(arr, mode="RGB").save(out, format="PNG", compress_level=1)
+    return out.getvalue()
+
+
+@app.get("/api/terrain/{z}/{x}/{y}.png")
+async def get_terrain_tile(z: int, x: int, y: int) -> Response:
+    if z < 0 or z > 14:
+        raise HTTPException(status_code=400, detail="Zoom level out of range (0-14)")
+    limit = 1 << z
+    if x < 0 or x >= limit or y < 0 or y >= limit:
+        raise HTTPException(status_code=400, detail="Tile coordinates out of range")
+
+    key = (z, x, y)
+    cached = _TERRAIN_CACHE.get(key)
+    if cached is not None:
+        _TERRAIN_CACHE.move_to_end(key)
+        return Response(
+            content=cached,
+            media_type="image/png",
+            headers={
+                "Cache-Control": "public, max-age=86400",
+                "Access-Control-Allow-Origin": "*",
+            },
+        )
+
+    url = f"https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
+    try:
+        client = _get_terrain_client()
+        resp = await client.get(url)
+        if resp.status_code == 200 and resp.content:
+            data = _clamp_sea_level_terrarium(resp.content)
+            _TERRAIN_CACHE[key] = data
+            if len(_TERRAIN_CACHE) > _TERRAIN_CACHE_MAX:
+                _TERRAIN_CACHE.popitem(last=False)
+            return Response(
+                content=data,
+                media_type="image/png",
+                headers={
+                    "Cache-Control": "public, max-age=86400",
+                    "Access-Control-Allow-Origin": "*",
+                },
+            )
+    except Exception:
+        pass
+
+    return Response(
+        content=_NEUTRAL_TERRARIUM_PNG,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "public, max-age=60",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )

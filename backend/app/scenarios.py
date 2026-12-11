@@ -1,0 +1,763 @@
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass
+import httpx
+
+from .models import MapViewConfig, ScenarioSummary, WindLayer
+
+
+# Standard pressure level -> approximate geopotential altitude (m)
+PRESSURE_ALTITUDES_M: list[tuple[str, float]] = [
+    ("1000hPa", 110.0),
+    ("850hPa", 1457.0),
+    ("700hPa", 3012.0),
+    ("500hPa", 5574.0),
+    ("300hPa", 9164.0),
+    ("250hPa", 10363.0),
+    ("200hPa", 11784.0),
+    ("100hPa", 16180.0),
+    ("50hPa", 20576.0),
+    ("10hPa", 30900.0),
+]
+
+
+@dataclass(frozen=True)
+class FlightSeed:
+    callsign: str
+    airline: str
+    aircraft_type: str
+    origin: str
+    destination: str
+    orig_lat: float
+    orig_lon: float
+    dest_lat: float
+    dest_lon: float
+    cruise_fl: int
+    start_min: float
+    speed_km_min: float
+    is_widebody: bool
+
+
+@dataclass(frozen=True)
+class ScenarioDefinition:
+    summary: ScenarioSummary
+    cached_wind: list[WindLayer]
+    flights: list[FlightSeed]
+
+
+def _uv_from_speed_dir_from(speed_ms: float, dir_from_deg: float) -> tuple[float, float]:
+    """Meteorological wind direction is 'coming FROM'; convert to blowing-toward (u_east, v_north)."""
+    rad = math.radians(dir_from_deg)
+    u = -speed_ms * math.sin(rad)
+    v = -speed_ms * math.cos(rad)
+    return (round(u, 3), round(v, 3))
+
+
+def _make_wind_layers(raw: list[tuple[float, float, float]]) -> list[WindLayer]:
+    layers: list[WindLayer] = []
+    for alt_m, speed_ms, dir_from_deg in raw:
+        u, v = _uv_from_speed_dir_from(speed_ms, dir_from_deg)
+        layers.append(
+            WindLayer(
+                alt_m=alt_m,
+                u_ms=u,
+                v_ms=v,
+                speed_kt=round(speed_ms * 1.94384, 1),
+                dir_deg=round(dir_from_deg % 360.0, 1),
+            )
+        )
+    return layers
+
+
+# Airport coordinates (lat, lon)
+AIRPORTS: dict[str, tuple[float, float]] = {
+    # North America & Caribbean
+    "MIA": (25.7959, -80.2870),
+    "FLL": (26.0726, -80.1527),
+    "JFK": (40.6413, -73.7781),
+    "EWR": (40.6895, -74.1745),
+    "ATL": (33.6407, -84.4277),
+    "CLT": (35.2140, -80.9431),
+    "ORD": (41.9742, -87.9073),
+    "MCO": (28.4312, -81.3081),
+    "SJU": (18.4394, -66.0018),
+    "PUJ": (18.5674, -68.3634),
+    "SDQ": (18.4297, -69.6689),
+    "NAS": (25.0390, -77.4662),
+    "PLS": (21.7736, -72.2659),
+    "MBJ": (18.5037, -77.9134),
+    "SXM": (18.0410, -63.1089),
+    "AUA": (12.5014, -70.0152),
+    "BGI": (13.0746, -59.4925),
+    "STT": (18.3373, -64.9734),
+    "STI": (19.4061, -70.6047),
+    "POP": (19.7579, -70.5700),
+    "CUN": (21.0365, -86.8771),
+    "HAV": (22.9892, -82.4091),
+    "BOS": (42.3656, -71.0096),
+    "DCA": (38.8512, -77.0402),
+    # Europe / Iberia
+    "MAD": (40.4983, -3.5676),
+    "BCN": (41.2974, 2.0833),
+    "LIS": (38.7742, -9.1342),
+    "PMI": (39.5517, 2.7388),
+    "AGP": (36.6749, -4.4991),
+    "VLC": (39.4893, -0.4816),
+    "SVQ": (37.4180, -5.8931),
+    "BIO": (43.3011, -2.9106),
+    "LHR": (51.4700, -0.4543),
+    "CDG": (49.0097, 2.5479),
+    "ORY": (48.7262, 2.3652),
+    "FRA": (50.0379, 8.5622),
+    "AMS": (52.3105, 4.7683),
+    "FCO": (41.8003, 12.2389),
+    "MUC": (48.3537, 11.7750),
+    "ZRH": (47.4582, 8.5555),
+    "DUB": (53.4264, -6.2499),
+    "MXP": (45.6301, 8.7255),
+    "GVA": (46.2381, 6.1090),
+    "BRU": (50.9010, 4.4844),
+}
+
+
+def _build_flights_from_specs(
+    specs: list[tuple[str, str, str, str, str, int, float, bool]]
+) -> list[FlightSeed]:
+    flights: list[FlightSeed] = []
+    for callsign, airline, ac_type, orig, dest, fl, start_min, wide in specs:
+        olat, olon = AIRPORTS[orig]
+        dlat, dlon = AIRPORTS[dest]
+        # Typical jet cruise speeds ~ 14.0 - 15.2 km/min (840 - 910 km/h)
+        speed_km_min = 14.9 if wide else 14.2
+        flights.append(
+            FlightSeed(
+                callsign=callsign,
+                airline=airline,
+                aircraft_type=ac_type,
+                origin=orig,
+                destination=dest,
+                orig_lat=olat,
+                orig_lon=olon,
+                dest_lat=dlat,
+                dest_lon=dlon,
+                cruise_fl=fl,
+                start_min=start_min,
+                speed_km_min=speed_km_min,
+                is_widebody=wide,
+            )
+        )
+    return flights
+
+
+# ---------------------------------------------------------------------------
+# Scenario 1: Caribbean Corridor · Starship-Class Breakup
+# ---------------------------------------------------------------------------
+_CARIBBEAN_FLIGHT_SPECS: list[tuple[str, str, str, str, str, int, float, bool]] = [
+    ("AAL1042", "American Airlines", "B738", "MIA", "SJU", 350, -8.0, False),
+    ("AAL2381", "American Airlines", "A321", "MIA", "PUJ", 330, -4.0, False),
+    ("AAL915", "American Airlines", "B38M", "MIA", "SDQ", 310, 2.0, False),
+    ("AAL1480", "American Airlines", "B772", "MIA", "SXM", 370, 5.0, True),
+    ("AAL2104", "American Airlines", "A321", "CLT", "SJU", 370, -10.0, False),
+    ("AAL1792", "American Airlines", "B738", "CLT", "PUJ", 350, -3.0, False),
+    ("AAL684", "American Airlines", "B738", "CLT", "AUA", 360, 4.0, False),
+    ("AAL1511", "American Airlines", "A321", "PHL" if False else "EWR", "SJU", 360, -14.0, False),
+    ("JBU1603", "JetBlue", "A321", "JFK", "SJU", 370, -16.0, False),
+    ("JBU1205", "JetBlue", "A320", "JFK", "STI", 350, -11.0, False),
+    ("JBU1809", "JetBlue", "A321", "JFK", "SDQ", 380, -6.0, False),
+    ("JBU2501", "JetBlue", "A321", "JFK", "PUJ", 360, -1.0, False),
+    ("JBU837", "JetBlue", "A320", "FLL", "SJU", 330, 0.0, False),
+    ("JBU1433", "JetBlue", "A320", "FLL", "SDQ", 310, 6.0, False),
+    ("JBU1957", "JetBlue", "A320", "FLL", "PUJ", 290, 11.0, False),
+    ("JBU655", "JetBlue", "A320", "MCO", "SJU", 350, 3.0, False),
+    ("JBU1129", "JetBlue", "A320", "MCO", "SDQ", 340, 9.0, False),
+    ("JBU419", "JetBlue", "A321", "EWR", "SXM", 380, -12.0, False),
+    ("DAL1824", "Delta Air Lines", "B739", "ATL", "SJU", 370, -9.0, False),
+    ("DAL1940", "Delta Air Lines", "A321", "ATL", "PUJ", 350, -2.0, False),
+    ("DAL1761", "Delta Air Lines", "B739", "ATL", "SDQ", 360, 4.0, False),
+    ("DAL1905", "Delta Air Lines", "B752", "ATL", "SXM", 380, 7.0, False),
+    ("DAL1852", "Delta Air Lines", "B738", "ATL", "PLS", 330, -5.0, False),
+    ("DAL1973", "Delta Air Lines", "B738", "JFK", "PLS", 360, -13.0, False),
+    ("DAL1891", "Delta Air Lines", "A321", "JFK", "STI", 350, -3.0, False),
+    ("UAL1420", "United Airlines", "B39M", "EWR", "SJU", 370, -15.0, False),
+    ("UAL1588", "United Airlines", "B739", "EWR", "PUJ", 350, -7.0, False),
+    ("UAL1633", "United Airlines", "B738", "EWR", "POP", 340, 2.0, False),
+    ("UAL1204", "United Airlines", "B38M", "ORD", "SJU", 380, -18.0, False),
+    ("UAL1475", "United Airlines", "B739", "ORD", "PUJ", 360, -8.0, False),
+    ("SWA2418", "Southwest", "B738", "MCO", "SJU", 370, -1.0, False),
+    ("SWA1892", "Southwest", "B38M", "FLL", "PUJ", 350, 12.0, False),
+    ("SWA3104", "Southwest", "B737", "FLL", "PLS", 290, 15.0, False),
+    ("NKS914", "Spirit", "A320", "FLL", "SJU", 350, 8.0, False),
+    ("NKS1422", "Spirit", "A321", "FLL", "SDQ", 330, 14.0, False),
+    ("NKS608", "Spirit", "A320", "MCO", "STI", 340, 10.0, False),
+    ("AAL1150", "American Airlines", "B738", "SJU", "MIA", 340, -6.0, False),
+    ("AAL2490", "American Airlines", "A321", "PUJ", "MIA", 360, 1.0, False),
+    ("AAL1337", "American Airlines", "B738", "SDQ", "MIA", 320, 7.0, False),
+    ("AAL982", "American Airlines", "B772", "SXM", "MIA", 380, -4.0, True),
+    ("JBU1704", "JetBlue", "A321", "SJU", "JFK", 360, -10.0, False),
+    ("JBU1308", "JetBlue", "A320", "SDQ", "JFK", 340, -2.0, False),
+    ("JBU2604", "JetBlue", "A321", "PUJ", "EWR", 380, 3.0, False),
+    ("JBU940", "JetBlue", "A320", "STI", "JFK", 360, 9.0, False),
+    ("DAL1811", "Delta Air Lines", "B739", "SJU", "ATL", 360, -7.0, False),
+    ("DAL1955", "Delta Air Lines", "A321", "PUJ", "ATL", 340, 2.0, False),
+    ("DAL1790", "Delta Air Lines", "B738", "PLS", "ATL", 320, 11.0, False),
+    ("UAL1421", "United Airlines", "B39M", "SJU", "EWR", 380, -11.0, False),
+    ("UAL1591", "United Airlines", "B739", "PUJ", "ORD", 360, -5.0, False),
+    ("BAW2156", "British Airways", "B772", "PLS", "AUA", 310, 5.0, True),
+    ("BHS221", "Bahamasair", "B737", "NAS", "PLS", 260, 14.0, False),
+    ("BHS408", "Bahamasair", "B737", "NAS", "SJU", 310, 6.0, False),
+    ("AAL2801", "American Airlines", "B738", "MIA", "PLS", 310, 16.0, False),
+    ("AAL2844", "American Airlines", "B738", "MIA", "STT", 350, 18.0, False),
+    ("JBU2214", "JetBlue", "A320", "FLL", "STT", 330, 19.0, False),
+    ("DAL1602", "Delta Air Lines", "A321", "ATL", "STT", 370, 13.0, False),
+    ("UAL1980", "United Airlines", "B738", "EWR", "STT", 360, -9.0, False),
+    ("AAL1902", "American Airlines", "B789", "MIA", "BGI", 390, -3.0, True),
+    ("JBU1044", "JetBlue", "A321", "JFK", "BGI", 370, -14.0, False),
+    ("AAL2012", "American Airlines", "B738", "MIA", "POP", 310, 20.0, False),
+    ("AAL2035", "American Airlines", "A321", "CLT", "SDQ", 350, 15.0, False),
+    ("JBU1509", "JetBlue", "A320", "MCO", "PUJ", 330, 21.0, False),
+    ("DAL1540", "Delta Air Lines", "B739", "JFK", "SXM", 370, -6.0, False),
+    ("UAL1118", "United Airlines", "B39M", "EWR", "SDQ", 350, 8.0, False),
+    ("AAL1655", "American Airlines", "A321", "SJU", "CLT", 360, 4.0, False),
+    ("AAL1701", "American Airlines", "B738", "SDQ", "CLT", 340, 12.0, False),
+    ("JBU1880", "JetBlue", "A320", "SJU", "FLL", 320, 17.0, False),
+    ("JBU1992", "JetBlue", "A321", "PUJ", "FLL", 340, 22.0, False),
+    ("DAL1410", "Delta Air Lines", "B738", "STT", "ATL", 360, -1.0, False),
+    ("AAL1288", "American Airlines", "B738", "MIA", "NAS", 270, 10.0, False),
+    ("AAL1290", "American Airlines", "B738", "MIA", "MBJ", 320, 5.0, False),
+    ("JBU781", "JetBlue", "A320", "JFK", "MBJ", 370, -8.0, False),
+    ("DAL1872", "Delta Air Lines", "B739", "ATL", "MBJ", 350, 3.0, False),
+    ("SWA1205", "Southwest", "B738", "MCO", "MBJ", 340, 14.0, False),
+    ("AAL1103", "American Airlines", "B738", "MIA", "AUA", 360, 7.0, False),
+    ("JBU1058", "JetBlue", "A321", "JFK", "AUA", 380, -11.0, False),
+    ("DAL1712", "Delta Air Lines", "B752", "ATL", "AUA", 370, 1.0, False),
+    ("AAL2550", "American Airlines", "B738", "MIA", "CUN", 320, 12.0, False),
+    ("UAL1033", "United Airlines", "B739", "ORD", "CUN", 360, -4.0, False),
+    ("AAL1440", "American Airlines", "A321", "CLT", "NAS", 300, 9.0, False),
+    ("JBU1640", "JetBlue", "A320", "FLL", "NAS", 260, 18.0, False),
+    ("AAL2770", "American Airlines", "B738", "MIA", "STI", 330, 24.0, False),
+    ("JBU2402", "JetBlue", "A321", "SJU", "MCO", 350, 20.0, False),
+    ("DAL1922", "Delta Air Lines", "A321", "SDQ", "ATL", 370, 16.0, False),
+    ("UAL1744", "United Airlines", "B38M", "SXM", "EWR", 370, -5.0, False),
+    ("AAL2188", "American Airlines", "B772", "MIA", "PUJ", 390, 25.0, True),
+    ("JBU2710", "JetBlue", "A321", "EWR", "SJU", 390, 22.0, False),
+    ("DAL1995", "Delta Air Lines", "B739", "ATL", "SJU", 410, 19.0, False),
+    ("AAL1829", "American Airlines", "B38M", "CLT", "PLS", 350, 23.0, False),
+    ("SWA2901", "Southwest", "B738", "FLL", "SJU", 370, 26.0, False),
+]
+
+
+# ---------------------------------------------------------------------------
+# Scenario 2: Iberian Peninsula · Uncontrolled Upper-Stage Reentry
+# ---------------------------------------------------------------------------
+_IBERIAN_FLIGHT_SPECS: list[tuple[str, str, str, str, str, int, float, bool]] = [
+    ("IBE3162", "Iberia", "A321", "MAD", "LHR", 360, -4.0, False),
+    ("IBE3404", "Iberia", "A320", "MAD", "CDG", 350, 1.0, False),
+    ("IBE3126", "Iberia", "A321", "MAD", "FRA", 370, 5.0, False),
+    ("IBE3252", "Iberia", "A320", "MAD", "AMS", 360, -8.0, False),
+    ("IBE3232", "Iberia", "A320", "MAD", "FCO", 350, 3.0, False),
+    ("IBE3192", "Iberia", "A320", "MAD", "MUC", 370, 9.0, False),
+    ("IBE3472", "Iberia", "A320", "MAD", "ZRH", 360, -2.0, False),
+    ("IBE3266", "Iberia", "A320", "MAD", "MXP", 350, 12.0, False),
+    ("IBE3414", "Iberia", "A320", "MAD", "GVA", 340, 16.0, False),
+    ("IBE3204", "Iberia", "A320", "MAD", "BRU", 360, 7.0, False),
+    ("IBE0424", "Iberia", "A321", "MAD", "BCN", 280, 10.0, False),
+    ("IBE0430", "Iberia", "A320", "MAD", "BCN", 300, 22.0, False),
+    ("IBE0412", "Iberia", "A320", "MAD", "PMI", 320, 4.0, False),
+    ("VLG1004", "Vueling", "A320", "BCN", "MAD", 290, 6.0, False),
+    ("VLG7822", "Vueling", "A321", "BCN", "LHR", 360, -5.0, False),
+    ("VLG8002", "Vueling", "A320", "BCN", "CDG", 350, 2.0, False),
+    ("VLG8304", "Vueling", "A320", "BCN", "AMS", 370, 11.0, False),
+    ("VLG6106", "Vueling", "A320", "BCN", "FCO", 330, 8.0, False),
+    ("VLG1812", "Vueling", "A320", "BCN", "FRA", 360, -1.0, False),
+    ("VLG6244", "Vueling", "A320", "BCN", "ZRH", 350, 14.0, False),
+    ("VLG7408", "Vueling", "A320", "BCN", "LIS", 340, 0.0, False),
+    ("VLG3910", "Vueling", "A321", "PMI", "LHR", 370, -6.0, False),
+    ("VLG3814", "Vueling", "A320", "PMI", "CDG", 350, 5.0, False),
+    ("VLG3412", "Vueling", "A320", "PMI", "FRA", 360, 12.0, False),
+    ("VLG3120", "Vueling", "A320", "PMI", "AMS", 380, 18.0, False),
+    ("RYR2041", "Ryanair", "B738", "PMI", "DUB", 360, -3.0, False),
+    ("RYR4108", "Ryanair", "B38M", "BCN", "DUB", 370, 4.0, False),
+    ("RYR5210", "Ryanair", "B738", "AGP", "LHR", 370, -9.0, False),
+    ("RYR5802", "Ryanair", "B738", "AGP", "CDG", 360, -4.0, False),
+    ("RYR6124", "Ryanair", "B38M", "AGP", "FRA", 380, 6.0, False),
+    ("RYR6402", "Ryanair", "B738", "AGP", "AMS", 370, 10.0, False),
+    ("RYR7190", "Ryanair", "B738", "AGP", "BRU", 350, 15.0, False),
+    ("RYR8012", "Ryanair", "B738", "VLC", "LHR", 360, 1.0, False),
+    ("RYR8344", "Ryanair", "B738", "VLC", "CDG", 340, 9.0, False),
+    ("RYR8520", "Ryanair", "B38M", "VLC", "FCO", 350, 13.0, False),
+    ("RYR8712", "Ryanair", "B738", "VLC", "MXP", 330, 19.0, False),
+    ("TAP1014", "TAP Air Portugal", "A321", "LIS", "BCN", 350, -5.0, False),
+    ("TAP1042", "TAP Air Portugal", "A320", "LIS", "FCO", 370, -10.0, False),
+    ("TAP924", "TAP Air Portugal", "A320", "LIS", "ZRH", 380, -3.0, False),
+    ("TAP534", "TAP Air Portugal", "A321", "LIS", "FRA", 370, -7.0, False),
+    ("TAP552", "TAP Air Portugal", "A320", "LIS", "MUC", 380, 2.0, False),
+    ("TAP816", "TAP Air Portugal", "A320", "LIS", "MXP", 360, 8.0, False),
+    ("BAW457", "British Airways", "A320", "LHR", "MAD", 370, -12.0, False),
+    ("BAW479", "British Airways", "A321", "LHR", "BCN", 360, -8.0, False),
+    ("BAW451", "British Airways", "A320", "LHR", "PMI", 350, -2.0, False),
+    ("BAW453", "British Airways", "B772", "LHR", "AGP", 390, 4.0, True),
+    ("AFR1300", "Air France", "A320", "CDG", "MAD", 360, -9.0, False),
+    ("AFR1148", "Air France", "A321", "CDG", "BCN", 340, -1.0, False),
+    ("AFR1092", "Air France", "A320", "CDG", "AGP", 370, 5.0, False),
+    ("AFR1218", "Air France", "A320", "ORY", "PMI", 350, 11.0, False),
+    ("DLH1112", "Lufthansa", "A321", "FRA", "MAD", 370, -11.0, False),
+    ("DLH1126", "Lufthansa", "A320", "FRA", "BCN", 350, -4.0, False),
+    ("DLH1150", "Lufthansa", "A321", "FRA", "PMI", 360, 3.0, False),
+    ("DLH1804", "Lufthansa", "A320", "MUC", "MAD", 380, -6.0, False),
+    ("DLH1812", "Lufthansa", "A320", "MUC", "BCN", 350, 7.0, False),
+    ("KLM1701", "KLM", "B738", "AMS", "MAD", 370, -10.0, False),
+    ("KLM1669", "KLM", "B739", "AMS", "BCN", 350, 0.0, False),
+    ("KLM1679", "KLM", "B738", "AMS", "VLC", 360, 9.0, False),
+    ("SWR2026", "SWISS", "A320", "ZRH", "MAD", 370, -5.0, False),
+    ("SWR1954", "SWISS", "A321", "ZRH", "BCN", 340, 4.0, False),
+    ("SWR2152", "SWISS", "A320", "ZRH", "PMI", 350, 12.0, False),
+    ("ITY060", "ITA Airways", "A320", "FCO", "MAD", 360, -7.0, False),
+    ("ITY076", "ITA Airways", "A320", "FCO", "BCN", 340, 2.0, False),
+    ("ITY084", "ITA Airways", "A321", "FCO", "LIS", 380, -3.0, False),
+    ("EZY8015", "easyJet", "A320", "LHR", "VLC", 370, 6.0, False),
+    ("EZY2045", "easyJet", "A320", "CDG", "LIS", 360, 10.0, False),
+    ("EZY4712", "easyJet", "A320", "GVA", "AGP", 370, 14.0, False),
+    ("AEA1015", "Air Europa", "B789", "MAD", "FCO", 390, 15.0, True),
+    ("AEA2104", "Air Europa", "B738", "MAD", "PMI", 310, 18.0, False),
+    ("AEA1042", "Air Europa", "B738", "MAD", "ORY", 350, 20.0, False),
+    ("IBE3620", "Iberia", "A320", "SVQ", "BCN", 320, 3.0, False),
+    ("VLG2210", "Vueling", "A320", "SVQ", "CDG", 360, 8.0, False),
+    ("VLG2418", "Vueling", "A320", "SVQ", "FCO", 370, 13.0, False),
+    ("IBE3712", "Iberia", "A320", "BIO", "PMI", 330, 5.0, False),
+    ("VLG1432", "Vueling", "A320", "BIO", "FCO", 350, 11.0, False),
+    ("RYR9022", "Ryanair", "B738", "BIO", "MUC", 360, 17.0, False),
+    ("BEL2511", "Brussels Airlines", "A320", "BRU", "BCN", 350, -2.0, False),
+    ("BEL2525", "Brussels Airlines", "A320", "BRU", "AGP", 370, 7.0, False),
+    ("EIN582", "Aer Lingus", "A320", "DUB", "BCN", 360, 1.0, False),
+    ("EIN594", "Aer Lingus", "A321", "DUB", "PMI", 380, 9.0, False),
+    ("DLH1142", "Lufthansa", "B789", "FRA", "LIS", 400, -4.0, True),
+    ("AFR1624", "Air France", "A321", "CDG", "VLC", 350, 16.0, False),
+    ("SWR2054", "SWISS", "A320", "GVA", "BCN", 330, 21.0, False),
+    ("IBE3318", "Iberia", "A320", "VLC", "MXP", 340, 23.0, False),
+    ("VLG7910", "Vueling", "A321", "BCN", "LHR", 380, 24.0, False),
+]
+
+
+# ---------------------------------------------------------------------------
+# Scenario 3: Cape Canaveral Eastern Range · Ascent Abort Benchmark
+# ---------------------------------------------------------------------------
+_CAPE_FLIGHT_SPECS: list[tuple[str, str, str, str, str, int, float, bool]] = [
+    ("JBU102", "JetBlue", "A321", "JFK", "MIA", 360, -14.0, False),
+    ("AAL1357", "American Airlines", "B738", "JFK", "MIA", 340, -6.0, False),
+    ("DAL418", "Delta Air Lines", "B752", "JFK", "MIA", 380, 3.0, False),
+    ("UAL1420", "United Airlines", "B739", "EWR", "MIA", 350, -12.0, False),
+    ("UAL2118", "United Airlines", "A321", "EWR", "MIA", 370, 6.0, False),
+    ("JBU309", "JetBlue", "A321", "BOS", "MIA", 360, -16.0, False),
+    ("AAL2419", "American Airlines", "B738", "BOS", "MIA", 340, -4.0, False),
+    ("AAL1988", "American Airlines", "A319", "DCA", "MIA", 350, -9.0, False),
+    ("JBU501", "JetBlue", "A320", "JFK", "FLL", 340, -11.0, False),
+    ("DAL912", "Delta Air Lines", "A321", "JFK", "FLL", 360, -1.0, False),
+    ("UAL1744", "United Airlines", "B38M", "EWR", "FLL", 350, -8.0, False),
+    ("JBU669", "JetBlue", "A321", "BOS", "FLL", 380, -13.0, False),
+    ("JBU184", "JetBlue", "A320", "JFK", "MCO", 340, -7.0, False),
+    ("DAL1108", "Delta Air Lines", "B739", "BOS", "MCO", 360, -10.0, False),
+    ("UAL1992", "United Airlines", "B752", "ORD", "SJU", 370, -12.0, False),
+    ("DAL1854", "Delta Air Lines", "B753", "ATL", "SJU", 350, -5.0, False),
+    ("AAL1621", "American Airlines", "A321", "CLT", "SJU", 370, -3.0, False),
+    ("JBU1203", "JetBlue", "A321", "JFK", "SJU", 360, -9.0, False),
+    ("UAL1650", "United Airlines", "B739", "EWR", "SJU", 380, 2.0, False),
+    ("JBU415", "JetBlue", "A320", "JFK", "NAS", 350, -8.0, False),
+    ("UAL1038", "United Airlines", "B738", "EWR", "NAS", 370, 0.0, False),
+    ("JBU789", "JetBlue", "A320", "BOS", "NAS", 360, -11.0, False),
+    ("AAL1792", "American Airlines", "A320", "CLT", "NAS", 330, 4.0, False),
+    ("DAL1942", "Delta Air Lines", "B739", "ATL", "NAS", 350, 7.0, False),
+    ("JBU831", "JetBlue", "A321", "JFK", "PLS", 370, -6.0, False),
+    ("AAL202", "American Airlines", "B772", "MIA", "JFK", 370, -2.0, True),
+    ("DAL322", "Delta Air Lines", "B752", "MIA", "JFK", 350, 5.0, False),
+    ("JBU204", "JetBlue", "A321", "MIA", "BOS", 360, 1.0, False),
+    ("AAL2155", "American Airlines", "B738", "MIA", "DCA", 330, 8.0, False),
+    ("UAL1580", "United Airlines", "B739", "MIA", "EWR", 370, 10.0, False),
+    ("JBU402", "JetBlue", "A321", "FLL", "JFK", 350, -3.0, False),
+    ("JBU570", "JetBlue", "A320", "FLL", "BOS", 370, 4.0, False),
+    ("DAL688", "Delta Air Lines", "B739", "FLL", "JFK", 390, 12.0, False),
+    ("BAW206", "British Airways", "B77W", "MIA", "LHR", 370, 0.0, True),
+    ("BAW2036", "British Airways", "B772", "MCO", "LHR", 390, -5.0, True),
+    ("AFR095", "Air France", "B77W", "MIA", "CDG", 360, 6.0, True),
+    ("VIR076", "Virgin Atlantic", "A35K", "MCO", "LHR", 380, 9.0, True),
+    ("JBU1604", "JetBlue", "A321", "SJU", "JFK", 380, -4.0, False),
+    ("JBU1762", "JetBlue", "A320", "SJU", "BOS", 360, 11.0, False),
+    ("AAL1518", "American Airlines", "A321", "SJU", "CLT", 350, 14.0, False),
+    ("DAL1920", "Delta Air Lines", "B752", "SJU", "ATL", 370, 16.0, False),
+    ("JBU740", "JetBlue", "A320", "NAS", "JFK", 360, 3.0, False),
+    ("JBU1492", "JetBlue", "A320", "NAS", "BOS", 340, 13.0, False),
+    ("AAL1180", "American Airlines", "B738", "MCO", "SJU", 350, 1.0, False),
+    ("SWA2410", "Southwest", "B38M", "MCO", "SJU", 370, 15.0, False),
+    ("DAL1502", "Delta Air Lines", "B739", "ATL", "MCO", 310, 18.0, False),
+    ("AAL1890", "American Airlines", "A321", "CLT", "MCO", 330, 19.0, False),
+    ("UAL2210", "United Airlines", "B739", "ORD", "MIA", 370, 17.0, False),
+    ("AAL2540", "American Airlines", "B738", "ORD", "FLL", 390, 20.0, False),
+    ("SWA1812", "Southwest", "B738", "BOS", "MCO", 350, 21.0, False),
+    ("JBU906", "JetBlue", "A321", "MCO", "JFK", 350, 22.0, False),
+    ("DAL814", "Delta Air Lines", "A321", "MIA", "BOS", 380, 23.0, False),
+    ("AAL2710", "American Airlines", "B738", "JFK", "MIA", 330, 25.0, False),
+    ("UAL1198", "United Airlines", "B38M", "EWR", "MIA", 360, 26.0, False),
+    ("DAL512", "Delta Air Lines", "A321", "JFK", "MIA", 370, 12.0, False),
+    ("JBU1104", "JetBlue", "A321", "BOS", "FLL", 350, 9.0, False),
+    ("AAL108", "American Airlines", "B77W", "MIA", "LHR", 380, 14.0, True),
+    ("VIR006", "Virgin Atlantic", "B789", "MIA", "LHR", 390, 19.0, True),
+    ("JBU1002", "JetBlue", "A321", "JFK", "MIA", 350, 8.0, False),
+    ("AAL1750", "American Airlines", "B738", "EWR", "FLL", 360, 11.0, False),
+    ("DAL1422", "Delta Air Lines", "A321", "BOS", "MIA", 380, 15.0, False),
+    ("UAL1810", "United Airlines", "B739", "EWR", "NAS", 350, 13.0, False),
+    ("JBU1314", "JetBlue", "A320", "JFK", "NAS", 340, 18.0, False),
+    ("BAW2038", "British Airways", "B772", "MCO", "LHR", 370, 12.0, True),
+]
+
+
+SCENARIOS: dict[str, ScenarioDefinition] = {
+    "caribbean_breakup": ScenarioDefinition(
+        summary=ScenarioSummary(
+            scenario_id="caribbean_breakup",
+            name="Caribbean Corridor · Starship-Class Breakup",
+            subtitle="Suborbital booster breakup over Turks & Caicos / Bahamas airways",
+            fir_codes="KZMA (Miami) / TJZS (San Juan) / MUFH",
+            breakup_lat=22.45,
+            breakup_lon=-73.80,
+            default_breakup_alt_km=68.0,
+            heading_deg=108.0,
+            initial_speed_ms=1850.0,
+            initial_vz_ms=-240.0,
+            map_view=MapViewConfig(
+                latitude=21.7,
+                longitude=-71.5,
+                zoom=5.7,
+                pitch=48.0,
+                bearing=10.0,
+            ),
+        ),
+        cached_wind=_make_wind_layers(
+            [
+                (110.0, 9.5, 95.0),
+                (1457.0, 11.2, 102.0),
+                (3012.0, 13.0, 130.0),
+                (5574.0, 21.5, 228.0),
+                (9164.0, 38.0, 248.0),
+                (10363.0, 45.5, 252.0),
+                (11784.0, 48.0, 254.0),
+                (16180.0, 31.0, 258.0),
+                (20576.0, 18.0, 265.0),
+                (30900.0, 24.0, 92.0),
+            ]
+        ),
+        flights=_build_flights_from_specs(_CARIBBEAN_FLIGHT_SPECS),
+    ),
+    "iberian_reentry": ScenarioDefinition(
+        summary=ScenarioSummary(
+            scenario_id="iberian_reentry",
+            name="Iberian Peninsula · Uncontrolled Reentry",
+            subtitle="Spent upper-stage atmospheric breakup across Madrid–Barcelona–Balearic airways",
+            fir_codes="LECM (Madrid) / LECB (Barcelona) / LFFF",
+            breakup_lat=40.65,
+            breakup_lon=-3.20,
+            default_breakup_alt_km=72.0,
+            heading_deg=64.0,
+            initial_speed_ms=2100.0,
+            initial_vz_ms=-190.0,
+            map_view=MapViewConfig(
+                latitude=41.2,
+                longitude=-0.8,
+                zoom=5.8,
+                pitch=48.0,
+                bearing=-8.0,
+            ),
+        ),
+        cached_wind=_make_wind_layers(
+            [
+                (110.0, 6.2, 240.0),
+                (1457.0, 11.8, 252.0),
+                (3012.0, 17.5, 260.0),
+                (5574.0, 26.0, 265.0),
+                (9164.0, 39.5, 268.0),
+                (10363.0, 43.0, 270.0),
+                (11784.0, 41.0, 272.0),
+                (16180.0, 28.0, 268.0),
+                (20576.0, 19.5, 262.0),
+                (30900.0, 22.0, 255.0),
+            ]
+        ),
+        flights=_build_flights_from_specs(_IBERIAN_FLIGHT_SPECS),
+    ),
+    "cape_canaveral_abort": ScenarioDefinition(
+        summary=ScenarioSummary(
+            scenario_id="cape_canaveral_abort",
+            name="Cape Canaveral Range · Ascent Abort",
+            subtitle="Eastern Range range-safety termination across ZMA/ZJX Atlantic airways",
+            fir_codes="ZMA (Miami) / ZJX (Jacksonville)",
+            breakup_lat=28.50,
+            breakup_lon=-79.85,
+            default_breakup_alt_km=62.0,
+            heading_deg=72.0,
+            initial_speed_ms=1750.0,
+            initial_vz_ms=-190.0,
+            map_view=MapViewConfig(
+                latitude=28.3,
+                longitude=-78.8,
+                zoom=5.9,
+                pitch=48.0,
+                bearing=12.0,
+            ),
+        ),
+        cached_wind=_make_wind_layers(
+            [
+                (110.0, 8.0, 110.0),
+                (1457.0, 12.5, 225.0),
+                (3012.0, 19.0, 250.0),
+                (5574.0, 28.0, 262.0),
+                (9164.0, 42.0, 265.0),
+                (10363.0, 47.0, 266.0),
+                (11784.0, 44.5, 268.0),
+                (16180.0, 30.0, 264.0),
+                (20576.0, 17.5, 260.0),
+                (30900.0, 21.0, 88.0),
+            ]
+        ),
+        flights=_build_flights_from_specs(_CAPE_FLIGHT_SPECS),
+    ),
+}
+
+
+def get_scenario(scenario_id: str) -> ScenarioDefinition:
+    if scenario_id not in SCENARIOS:
+        raise ValueError(f"Unknown scenario_id: {scenario_id}")
+    return SCENARIOS[scenario_id]
+
+
+def fetch_live_wind_profile(scenario_id: str) -> tuple[list[WindLayer], str]:
+    """Fetch current pressure-level wind profile from Open-Meteo (free, no key) with cached fallback."""
+    scenario = get_scenario(scenario_id)
+    lat = scenario.summary.breakup_lat
+    lon = scenario.summary.breakup_lon
+    levels = [lvl for lvl, _ in PRESSURE_ALTITUDES_M]
+    hourly_vars = ",".join(
+        [f"wind_speed_{lvl}" for lvl in levels] + [f"wind_direction_{lvl}" for lvl in levels]
+    )
+    url = (
+        f"https://api.open-meteo.com/v1/forecast"
+        f"?latitude={lat:.3f}&longitude={lon:.3f}"
+        f"&hourly={hourly_vars}&wind_speed_unit=ms&forecast_days=1"
+    )
+    try:
+        with httpx.Client(timeout=4.0) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+            payload = resp.json()
+        hourly = payload.get("hourly", {})
+        raw: list[tuple[float, float, float]] = []
+        for lvl, alt_m in PRESSURE_ALTITUDES_M:
+            spd_list = hourly.get(f"wind_speed_{lvl}", [])
+            dir_list = hourly.get(f"wind_direction_{lvl}", [])
+            spd = spd_list[0] if spd_list and spd_list[0] is not None else None
+            wdir = dir_list[0] if dir_list and dir_list[0] is not None else None
+            if spd is not None and wdir is not None:
+                raw.append((alt_m, float(spd), float(wdir)))
+        if len(raw) >= 6:
+            return _make_wind_layers(raw), "open-meteo-live"
+    except Exception:
+        pass
+    return list(scenario.cached_wind), "cached-noaa-profile"
+
+
+def build_rocket_trajectory(
+    scenario: ScenarioDefinition,
+    breakup_alt_km: float,
+) -> list[list[float]]:
+    """Generate 24 pre-breakup 3D trajectory points [lon, lat, alt_m] terminating at breakup."""
+    s = scenario.summary
+    cos_lat = math.cos(math.radians(s.breakup_lat))
+    km_per_deg_lat = (math.pi / 180.0) * 6371.0
+    km_per_deg_lon = km_per_deg_lat * cos_lat
+
+    heading_rad = math.radians(s.heading_deg)
+    # Unit vector along travel heading (East, North)
+    ux = math.sin(heading_rad)
+    uy = math.cos(heading_rad)
+
+    is_ascent = s.scenario_id in ("caribbean_breakup", "cape_canaveral_abort")
+    span_km = 240.0 if is_ascent else 290.0
+    pts: list[list[float]] = []
+    n_pts = 24
+    for i in range(n_pts):
+        frac = i / (n_pts - 1)  # 0 (earliest) -> 1 (breakup)
+        dist_back_km = (1.0 - frac) * span_km
+        px_km = -ux * dist_back_km
+        py_km = -uy * dist_back_km
+        if is_ascent:
+            # Smooth suborbital ascent curve from ~10 km up to breakup_alt_km
+            alt_km = 10.0 + (breakup_alt_km - 10.0) * (frac ** 0.72)
+        else:
+            # Shallow atmospheric reentry descent from ~102 km down to breakup_alt_km
+            alt_km = 102.0 + (breakup_alt_km - 102.0) * (frac ** 0.85)
+        lon = s.breakup_lon + px_km / km_per_deg_lon
+        lat = s.breakup_lat + py_km / km_per_deg_lat
+        pts.append([round(lon, 4), round(lat, 4), round(alt_km * 1000.0, 1)])
+    return pts
+
+
+def fetch_live_opensky_flights(scenario_id: str) -> tuple[list[FlightSeed], str]:
+    """Fetch live airborne ADS-B traffic from OpenSky Network with cached corridor fallback."""
+    scenario = get_scenario(scenario_id)
+    lat0 = scenario.summary.breakup_lat
+    lon0 = scenario.summary.breakup_lon
+    lamin, lamax = lat0 - 6.5, lat0 + 6.5
+    lomin, lomax = lon0 - 8.5, lon0 + 8.5
+    url = (
+        f"https://opensky-network.org/api/states/all"
+        f"?lamin={lamin:.2f}&lomin={lomin:.2f}&lamax={lamax:.2f}&lomax={lomax:.2f}"
+    )
+
+    cos_lat = math.cos(math.radians(lat0))
+    km_per_deg_lat = (math.pi / 180.0) * 6371.0
+    km_per_deg_lon = km_per_deg_lat * cos_lat
+
+    try:
+        with httpx.Client(timeout=4.0) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+            payload = resp.json()
+        states = payload.get("states") or []
+        live_flights: list[FlightSeed] = []
+        for st in states:
+            if len(st) < 11:
+                continue
+            callsign = (st[1] or "").strip()
+            lon = st[5]
+            lat = st[6]
+            alt_m = st[7] if st[7] is not None else st[13]
+            on_ground = bool(st[8])
+            vel_ms = st[9]
+            track_deg = st[10]
+            if (
+                on_ground
+                or not callsign
+                or lon is None
+                or lat is None
+                or alt_m is None
+                or vel_ms is None
+                or track_deg is None
+            ):
+                continue
+            if float(alt_m) < 3500.0 or float(vel_ms) < 110.0:
+                continue
+
+            spd_km_min = max(10.0, min(18.0, float(vel_ms) * 0.06))
+            tr_rad = math.radians(float(track_deg))
+            ux, uy = math.sin(tr_rad), math.cos(tr_rad)
+
+            # Extrapolate -10 min back and +70 min forward along current track
+            back_km = spd_km_min * 10.0
+            fwd_km = spd_km_min * 70.0
+            orig_lon = float(lon) - (ux * back_km) / km_per_deg_lon
+            orig_lat = float(lat) - (uy * back_km) / km_per_deg_lat
+            dest_lon = float(lon) + (ux * fwd_km) / km_per_deg_lon
+            dest_lat = float(lat) + (uy * fwd_km) / km_per_deg_lat
+
+            fl = int(round((float(alt_m) / 30.48) / 10.0) * 10)
+            fl = max(240, min(420, fl))
+
+            live_flights.append(
+                FlightSeed(
+                    callsign=callsign[:8],
+                    airline=(st[2] or "Live ADS-B")[:20],
+                    aircraft_type="ADSB",
+                    origin="LIVE",
+                    destination="ADSB",
+                    orig_lat=orig_lat,
+                    orig_lon=orig_lon,
+                    dest_lat=dest_lat,
+                    dest_lon=dest_lon,
+                    cruise_fl=fl,
+                    start_min=-10.0,
+                    speed_km_min=round(spd_km_min, 2),
+                    is_widebody=fl >= 370,
+                )
+            )
+            if len(live_flights) >= 90:
+                break
+
+        if len(live_flights) >= 12:
+            return live_flights, "opensky-live"
+    except Exception:
+        pass
+    return list(scenario.flights), "cached-adsb-corridor"
+
+
+_WIND_COORD_CACHE: dict[tuple[float, float], tuple[float, list[WindLayer]]] = {}
+
+
+def fetch_live_wind_at_coords(lat: float, lon: float) -> tuple[list[WindLayer], str]:
+    """Fetch Open-Meteo pressure-level winds for any global (lat, lon) with 120s cache & fallback."""
+    key = (round(lat, 1), round(lon, 1))
+    now = time.monotonic()
+    cached = _WIND_COORD_CACHE.get(key)
+    if cached and (now - cached[0]) < 120.0:
+        return list(cached[1]), "open-meteo-live"
+
+    levels = [lvl for lvl, _ in PRESSURE_ALTITUDES_M]
+    hourly_vars = ",".join(
+        [f"wind_speed_{lvl}" for lvl in levels] + [f"wind_direction_{lvl}" for lvl in levels]
+    )
+    url = (
+        f"https://api.open-meteo.com/v1/forecast"
+        f"?latitude={lat:.3f}&longitude={lon:.3f}"
+        f"&hourly={hourly_vars}&wind_speed_unit=ms&forecast_days=1"
+    )
+    try:
+        with httpx.Client(timeout=4.0) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+            payload = resp.json()
+        hourly = payload.get("hourly", {})
+        raw: list[tuple[float, float, float]] = []
+        for lvl, alt_m in PRESSURE_ALTITUDES_M:
+            spd_list = hourly.get(f"wind_speed_{lvl}", [])
+            dir_list = hourly.get(f"wind_direction_{lvl}", [])
+            spd = spd_list[0] if spd_list and spd_list[0] is not None else None
+            wdir = dir_list[0] if dir_list and dir_list[0] is not None else None
+            if spd is not None and wdir is not None:
+                raw.append((alt_m, float(spd), float(wdir)))
+        if len(raw) >= 6:
+            layers = _make_wind_layers(raw)
+            _WIND_COORD_CACHE[key] = (now, layers)
+            return layers, "open-meteo-live"
+    except Exception:
+        pass
+    return list(SCENARIOS["iberian_reentry"].cached_wind), "cached-jet-profile"
+
+
+def build_custom_scenario(
+    lat: float,
+    lon: float,
+    heading_deg: float = 85.0,
+    breakup_alt_km: float = 68.0,
+) -> ScenarioDefinition:
+    """Create a dynamic scenario centered at any user-clicked point on Earth."""
+    return ScenarioDefinition(
+        summary=ScenarioSummary(
+            scenario_id="custom_global",
+            name=f"Global Pin ({lat:.2f}°, {lon:.2f}°)",
+            subtitle="Click-anywhere breakup using live OpenSky traffic & Open-Meteo winds",
+            fir_codes=f"GLOBAL ({lat:.1f} / {lon:.1f})",
+            breakup_lat=round(lat, 4),
+            breakup_lon=round(lon, 4),
+            default_breakup_alt_km=breakup_alt_km,
+            heading_deg=heading_deg,
+            initial_speed_ms=1950.0,
+            initial_vz_ms=-215.0,
+            map_view=MapViewConfig(
+                latitude=round(lat, 3),
+                longitude=round(lon + 1.5, 3),
+                zoom=5.6,
+                pitch=48.0,
+                bearing=0.0,
+            ),
+        ),
+        cached_wind=list(SCENARIOS["iberian_reentry"].cached_wind),
+        flights=[],
+    )

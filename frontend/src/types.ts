@@ -1,0 +1,223 @@
+export type ScenarioId =
+  | "caribbean_breakup"
+  | "iberian_reentry"
+  | "cape_canaveral_abort"
+  | "custom_global";
+export type EngineMode = "surrogate" | "monte_carlo";
+export type ViewMode = "daos" | "static" | "compare";
+
+export interface SimulationRequest {
+  scenario_id: ScenarioId;
+  engine: EngineMode;
+  wind_speed_multiplier: number;
+  wind_dir_offset_deg: number;
+  breakup_alt_km: number;
+  uncertainty_scale: number;
+  risk_threshold_pc: number;
+  use_live_wind: boolean;
+  use_live_flights: boolean;
+  num_fragments: number;
+  custom_breakup_lat?: number;
+  custom_breakup_lon?: number;
+  custom_heading_deg?: number;
+}
+
+export interface WindLayer {
+  alt_m: number;
+  u_ms: number;
+  v_ms: number;
+  speed_kt: number;
+  dir_deg: number;
+}
+
+export interface HazardSlice {
+  time_min: number;
+  band_id: string;
+  band_label: string;
+  lower_fl: number;
+  upper_fl: number;
+  lower_m: number;
+  upper_m: number;
+  polygon_lonlat: number[][];
+  area_km2: number;
+  active_fragments: number;
+  peak_risk_pc: number;
+  conformal_margin_km: number;
+}
+
+export interface BandReopenInfo {
+  band_id: string;
+  band_label: string;
+  lower_fl: number;
+  upper_fl: number;
+  first_active_min: number | null;
+  reopen_min: number;
+  closed_duration_min: number;
+  peak_area_km2: number;
+}
+
+export interface DebrisParticleFrame {
+  time_min: number;
+  // [lon, lat, alt_m, mass_class_int]
+  points: [number, number, number, number][];
+}
+
+export interface FlightPathResult {
+  callsign: string;
+  airline: string;
+  aircraft_type: string;
+  origin: string;
+  destination: string;
+  cruise_fl: number;
+  static_status: "CLEAR" | "BLOCKED";
+  daos_status: "CLEAR" | "REROUTED" | "HELD";
+  reroute_type: "NONE" | "VERTICAL_STEP" | "SPEED_SHIFT" | "LATERAL_DETOUR" | "HOLD_RELEASE";
+  reroute_note: string;
+  delay_saved_min: number;
+  fuel_saved_kg: number;
+  cost_saved_usd: number;
+  // [lon, lat, alt_m, time_min]
+  original_path_4d: [number, number, number, number][];
+  daos_path_4d: [number, number, number, number][];
+  max_risk_pc: number;
+  unmitigated_risk_pc: number;
+}
+
+export interface EconomicsSummary {
+  total_flights: number;
+  static_blocked_flights: number;
+  daos_clear_flights: number;
+  daos_rerouted_flights: number;
+  daos_held_flights: number;
+  flights_kept_operational: number;
+  static_area_km2: number;
+  daos_peak_area_km2: number;
+  daos_avg_area_km2: number;
+  volume_hours_static: number;
+  volume_hours_daos: number;
+  volume_hours_saved_pct: number;
+  delay_minutes_saved: number;
+  fuel_saved_kg: number;
+  fuel_cost_saved_usd: number;
+  co2_saved_kg: number;
+  total_economic_savings_usd: number;
+  max_aircraft_risk_pc: number;
+}
+
+export interface EngineMetrics {
+  engine_used: EngineMode;
+  compute_time_ms: number;
+  monte_carlo_baseline_ms: number;
+  speedup_factor: number;
+  conformal_coverage_pct: number;
+  conformal_margin_km: number;
+  wind_source: string;
+  flight_source: string;
+  risk_threshold_pc: number;
+}
+
+export interface MapViewConfig {
+  latitude: number;
+  longitude: number;
+  zoom: number;
+  pitch: number;
+  bearing: number;
+}
+
+export interface ScenarioSummary {
+  scenario_id: ScenarioId;
+  name: string;
+  subtitle: string;
+  fir_codes: string;
+  breakup_lat: number;
+  breakup_lon: number;
+  default_breakup_alt_km: number;
+  heading_deg: number;
+  initial_speed_ms: number;
+  initial_vz_ms: number;
+  map_view: MapViewConfig;
+}
+
+export interface SimulationResponse {
+  scenario: ScenarioSummary;
+  static_closure_polygon: number[][];
+  rocket_trajectory: [number, number, number][];
+  hazard_slices: HazardSlice[];
+  band_reopen_schedule: BandReopenInfo[];
+  debris_frames: DebrisParticleFrame[];
+  flights: FlightPathResult[];
+  economics: EconomicsSummary;
+  engine_metrics: EngineMetrics;
+  wind_profile: WindLayer[];
+}
+
+export interface NotamResponse {
+  notam_text: string;
+  aixm_geojson: Record<string, unknown>;
+}
+
+// [callsign, country, lon, lat, alt_m, vel_ms, track_deg]
+export type GlobalPlaneTuple = [string, string, number, number, number, number, number];
+
+export interface GlobalPlanesResponse {
+  source: string;
+  timestamp_utc: string;
+  total_airborne: number;
+  returned_count: number;
+  planes: GlobalPlaneTuple[];
+}
+
+export interface SpaceObjectApiRecord {
+  id: string;
+  norad_id: number;
+  name: string;
+  kind: "station" | "satellite" | "constellation" | "debris";
+  alt_km: number;
+  inclination_deg: number;
+  raan_deg: number;
+  phase0_deg: number;
+  period_min: number;
+  velocity_kms: number;
+  operator: string;
+  risk_note: string;
+  show_orbit_ring?: boolean;
+}
+
+export interface SpaceCatalogResponse {
+  source: string;
+  timestamp_utc: string;
+  count: number;
+  objects: SpaceObjectApiRecord[];
+}
+
+export interface BandQuantileMetric {
+  band_id: string;
+  band_label: string;
+  conformal_q_km: number;
+}
+
+export interface CalibrationCurvePoint {
+  nominal_pct: number;
+  empirical_pct: number;
+}
+
+export interface SurrogateValidationResponse {
+  is_loaded: boolean;
+  empirical_coverage_pct: number;
+  target_coverage_pct: number;
+  mc_baseline_ms: number;
+  trained_scenarios: string[];
+  band_quantiles_km: BandQuantileMetric[];
+  calibration_curve: CalibrationCurvePoint[];
+}
+
+export interface ConjunctionAlert {
+  assetName: string;
+  assetId: string;
+  kind: "station" | "satellite" | "constellation" | "debris";
+  missDistanceKm: number;
+  altKm: number;
+  status: "NOMINAL" | "WATCH" | "ALERT";
+  assetPos: [number, number, number];
+  arcPos: [number, number, number];
+}

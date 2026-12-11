@@ -1,0 +1,19 @@
+# Python
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/tsconfig.tsbuildinfo
+*.local
+
+# Ephemeral runtime cache & OS/env files
+backend/data/opensky_global_cache.json
+.DS_Store
+.env
+.env.*
+*.log

@@ -1,15 +1,5 @@
 import React, { useState } from "react";
-import {
-  Activity,
-  Cpu,
-  Crosshair,
-  Globe,
-  Layers,
-  PanelLeftClose,
-  Plane,
-  RefreshCw,
-  Wind,
-} from "lucide-react";
+import { Crosshair, PanelLeftClose, RefreshCw } from "lucide-react";
 import type {
   EngineMode,
   SensorLocks,
@@ -17,7 +7,7 @@ import type {
   SimulationResponse,
 } from "../types";
 
-type ControlTab = "mission" | "whatif" | "altitudes";
+type ControlTab = "setup" | "whatif" | "bands";
 
 interface ControlPanelProps {
   request: SimulationRequest;
@@ -43,6 +33,55 @@ interface ControlPanelProps {
   onToggleDropPin: () => void;
 }
 
+const SENSOR_CHIPS: [keyof SensorLocks, string][] = [
+  ["operator_telemetry", "Telemetry"],
+  ["primary_radar", "Radar"],
+  ["space_ir", "Space IR"],
+];
+
+const RISK_TARGETS: { val: number; label: string }[] = [
+  { val: 1e-6, label: "10⁻⁶" },
+  { val: 1e-7, label: "10⁻⁷" },
+  { val: 1e-8, label: "10⁻⁸" },
+];
+
+const Switch: React.FC<{ on: boolean; onChange: () => void; label: string }> = ({ on, onChange, label }) => (
+  <button
+    className={`switch ${on ? "on" : ""}`}
+    role="switch"
+    aria-checked={on}
+    aria-label={label}
+    onClick={onChange}
+  >
+    <span className="switch-knob" />
+  </button>
+);
+
+const Slider: React.FC<{
+  label: string;
+  value: string;
+  min: number;
+  max: number;
+  step: number;
+  current: number;
+  onChange: (v: number) => void;
+}> = ({ label, value, min, max, step, current, onChange }) => (
+  <label className="slider-row">
+    <span className="slider-label">
+      <span>{label}</span>
+      <span className="mono">{value}</span>
+    </span>
+    <input
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={current}
+      onChange={(e) => onChange(parseFloat(e.target.value))}
+    />
+  </label>
+);
+
 export const ControlPanel: React.FC<ControlPanelProps> = ({
   request,
   sim,
@@ -66,506 +105,259 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   dropPinMode,
   onToggleDropPin,
 }) => {
-  const [tab, setTab] = useState<ControlTab>("mission");
-  const activeSensorCount =
-    (sensors.operator_telemetry ? 1 : 0) +
-    (sensors.primary_radar ? 1 : 0) +
-    (sensors.space_ir ? 1 : 0);
+  const [tab, setTab] = useState<ControlTab>("setup");
   const metrics = sim?.engine_metrics;
+  const lockedCount = SENSOR_CHIPS.filter(([key]) => sensors[key]).length;
   const snappedMin = Math.max(0, Math.min(60, Math.floor(currentTimeMin / 2) * 2));
   const activeSlicesNow = new Set(
-    (sim?.hazard_slices ?? [])
-      .filter((s) => s.time_min === snappedMin)
-      .map((s) => s.band_id)
+    (sim?.hazard_slices ?? []).filter((s) => s.time_min === snappedMin).map((s) => s.band_id)
   );
+  const isCustom =
+    request.scenario_id === "custom_global" &&
+    request.custom_breakup_lat !== undefined &&
+    request.custom_breakup_lon !== undefined;
 
   const setEngine = (engine: EngineMode) => onUpdateRequest({ engine });
 
   return (
     <aside className="left-rail glass-panel">
-      {/* Compact Header & Tabs */}
-      <div className="rail-header-wrap">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <span style={{ fontWeight: 600, fontSize: 12.5, color: "var(--text-primary)" }}>
-              Controls
-            </span>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            {loading && <RefreshCw size={12} color="#a1a1aa" className="spin" />}
-            <button className="rail-collapse-btn" onClick={onCollapse} title="Hide Left Panel">
-              <PanelLeftClose size={12} />
-            </button>
-          </div>
-        </div>
+      <header className="panel-header">
+        <span className="panel-title">
+          Controls
+          {loading && <RefreshCw size={11} className="spin muted" />}
+        </span>
+        <button className="icon-btn small" onClick={onCollapse} title="Hide panel" aria-label="Hide panel">
+          <PanelLeftClose size={14} />
+        </button>
+      </header>
 
-        <div className="rail-tabs">
-          <button
-            className={`rail-tab ${tab === "mission" ? "active" : ""}`}
-            onClick={() => setTab("mission")}
-          >
-            Setup
-          </button>
-          <button
-            className={`rail-tab ${tab === "whatif" ? "active" : ""}`}
-            onClick={() => setTab("whatif")}
-          >
-            What-if
-          </button>
-          <button
-            className={`rail-tab ${tab === "altitudes" ? "active" : ""}`}
-            onClick={() => setTab("altitudes")}
-          >
-            Bands
-          </button>
-        </div>
-      </div>
+      <nav className="text-tabs panel-tabs">
+        <button className={tab === "setup" ? "on" : ""} onClick={() => setTab("setup")}>
+          Setup
+        </button>
+        <button className={tab === "whatif" ? "on" : ""} onClick={() => setTab("whatif")}>
+          What-if
+        </button>
+        <button className={tab === "bands" ? "on" : ""} onClick={() => setTab("bands")}>
+          Bands
+        </button>
+      </nav>
 
-      {/* TAB 1: MISSION, ENGINE & LIVE FEEDS */}
-      {tab === "mission" && (
+      {tab === "setup" && (
         <>
-          <div className="section-card">
-            <div className="section-title">
+          <section className="panel-section">
+            <div className="section-label">
               <span>Engine</span>
-              <Cpu size={12} color="#71717a" />
+              <button className="link" onClick={onOpenValidation}>
+                Calibration
+              </button>
             </div>
-            <div className="seg-group">
+            <div className="segmented full">
               <button
-                className={`seg-btn ${request.engine === "surrogate" ? "active" : ""}`}
+                className={`seg ${request.engine === "surrogate" ? "on" : ""}`}
                 onClick={() => setEngine("surrogate")}
               >
                 ML surrogate
-                <span className="seg-sub">Fast, calibrated</span>
               </button>
               <button
-                className={`seg-btn ${request.engine === "monte_carlo" ? "active" : ""}`}
+                className={`seg ${request.engine === "monte_carlo" ? "on" : ""}`}
                 onClick={() => setEngine("monte_carlo")}
+                title={`${request.num_fragments.toLocaleString()} fragments`}
               >
                 Monte Carlo
-                <span className="seg-sub">{request.num_fragments.toLocaleString()} fragments</span>
               </button>
             </div>
-            {sim && (
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1fr 1fr",
-                  gap: 6,
-                  paddingTop: 6,
-                  borderTop: "1px solid var(--border-subtle)",
-                  fontSize: 10.5,
-                }}
-              >
-                <div>
-                  <div style={{ color: "var(--text-muted)", fontSize: 10.5 }}>Speed</div>
-                  <div className="mono" style={{ fontWeight: 600, color: "var(--text-primary)" }}>
-                    {sim.engine_metrics.engine_used === "surrogate"
-                      ? `${sim.engine_metrics.speedup_factor}× faster`
-                      : `${Math.round(sim.engine_metrics.compute_time_ms)} ms`}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", color: "var(--text-muted)", fontSize: 10.5 }}>
-                    <span>Coverage</span>
-                    <button
-                      onClick={onOpenValidation}
-                      style={{
-                        border: "1px solid var(--border-subtle)",
-                        background: "var(--bg-card)",
-                        color: "var(--text-secondary)",
-                        fontSize: 10,
-                        padding: "1px 5px",
-                        borderRadius: 3,
-                        cursor: "pointer",
-                      }}
-                      title="How the surrogate's margin was calibrated"
-                    >
-                      Details
-                    </button>
-                  </div>
-                  <div className="mono" style={{ fontWeight: 600, color: "var(--text-primary)" }}>
-                    {sim.engine_metrics.conformal_coverage_pct !== null
-                      ? `${sim.engine_metrics.conformal_coverage_pct}%`
-                      : "Reference"}{" "}
-                    · ±{Math.round(sim.engine_metrics.conformal_margin_km)} km
-                  </div>
-                </div>
-                {sim.engine_metrics.engine_note && (
-                  <div style={{ gridColumn: "1 / -1", fontSize: 9.5, color: "#fde047" }}>
-                    {sim.engine_metrics.engine_note}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="section-card">
-            <div className="section-title">
-              <span>Location & data</span>
-              <Globe size={12} color="#71717a" />
-            </div>
-
-            <button
-              className={`btn-action ${dropPinMode ? "primary" : ""}`}
-              onClick={onToggleDropPin}
-            >
-              <Crosshair size={13} />
-              <span>
-                {dropPinMode
-                  ? "Click the map to place it (Esc)"
-                  : request.scenario_id === "custom_global"
-                  ? "Move breakup point"
-                  : "Place breakup on map"}
-              </span>
-            </button>
-
-            {request.scenario_id === "custom_global" &&
-              request.custom_breakup_lat !== undefined &&
-              request.custom_breakup_lon !== undefined && (
-                <div
-                  style={{
-                    background: "var(--bg-card)",
-                    border: "1px solid var(--border-subtle)",
-                    borderRadius: 5,
-                    padding: "6px 8px",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 5,
-                  }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5 }}>
-                    <span style={{ color: "var(--text-secondary)", fontWeight: 600 }}>Breakup point</span>
-                    <span className="mono" style={{ color: "var(--text-primary)" }}>
-                      {request.custom_breakup_lat.toFixed(2)}°, {request.custom_breakup_lon.toFixed(2)}°
-                    </span>
-                  </div>
-                  <div className="slider-row">
-                    <div className="slider-label">
-                      <span>Heading</span>
-                      <span className="mono">{(request.custom_heading_deg ?? 85).toFixed(0)}°</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={355}
-                      step={5}
-                      value={request.custom_heading_deg ?? 85}
-                      onChange={(e) =>
-                        onUpdateRequest({ custom_heading_deg: parseFloat(e.target.value) })
-                      }
-                    />
-                  </div>
-                </div>
-              )}
-
-            <button
-              className="btn-action"
-              onClick={() => onUpdateRequest({ use_live_wind: !request.use_live_wind })}
-            >
-              {request.use_live_wind ? (
-                <span className="status-dot" style={{ background: "#22c55e" }} />
-              ) : (
-                <Wind size={13} />
-              )}
-              <span>
-                {request.use_live_wind ? "Live wind on (Open-Meteo)" : "Use live wind (Open-Meteo)"}
-              </span>
-            </button>
-
-            <button
-              className="btn-action"
-              onClick={() => onUpdateRequest({ use_live_flights: !request.use_live_flights })}
-            >
-              {request.use_live_flights ? (
-                <span className="status-dot" style={{ background: "#22c55e" }} />
-              ) : (
-                <Plane size={13} />
-              )}
-              <span>
-                {request.use_live_flights ? "Live traffic on (OpenSky)" : "Use live traffic (OpenSky)"}
-              </span>
-            </button>
-
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                paddingTop: 6,
-                borderTop: "1px solid var(--border-subtle)",
-                fontSize: 10,
-                color: "var(--text-muted)",
-              }}
-            >
-              <span className="mono">
-                World traffic: {globalStats.shown.toLocaleString()} of {globalStats.total.toLocaleString()}
-              </span>
-              <button
-                className="rail-collapse-btn"
-                style={{ width: 20, height: 20 }}
-                onClick={onRefreshGlobal}
-                title="Refresh the OpenSky snapshot"
-              >
-                <RefreshCw size={10} />
-              </button>
-            </div>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                fontSize: 10,
-                color: "var(--text-muted)",
-              }}
-            >
-              <span className="mono">
-                Satellites: {spaceStats.count} · {spaceStats.source}
-              </span>
-              <button
-                className="rail-collapse-btn"
-                style={{ width: 20, height: 20 }}
-                onClick={onRefreshSpace}
-                title="Refresh CelesTrak orbits"
-              >
-                <RefreshCw size={10} />
-              </button>
-            </div>
-            <div
-              style={{
-                paddingTop: 6,
-                borderTop: "1px solid var(--border-subtle)",
-                display: "flex",
-                flexDirection: "column",
-                gap: 5,
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 9.5, color: "var(--text-muted)" }}>
-                <span style={{ fontWeight: 600, color: "var(--text-secondary)" }}>Tracking sensors</span>
-                <span
-                  className="mono"
-                  style={{
-                    color:
-                      activeSensorCount === 3
-                        ? "#86efac"
-                        : activeSensorCount >= 1
-                        ? "#fde047"
-                        : "#fca5a5",
-                  }}
-                >
-                  {activeSensorCount === 0 ? "no track" : `${activeSensorCount} of 3 locked`}
+            {metrics && (
+              <div className="meta-line" title={`${metrics.compute_time_ms} ms compute`}>
+                <span>
+                  {metrics.engine_used === "surrogate"
+                    ? `${metrics.speedup_factor}× faster · ${Math.round(metrics.conformal_coverage_pct ?? 0)}% coverage · ±${Math.round(metrics.conformal_margin_km)} km`
+                    : `${Math.round(metrics.compute_time_ms)} ms · ±${Math.round(metrics.conformal_margin_km)} km`}
                 </span>
               </div>
-              <div className="seg-3">
-                {(
-                  [
-                    ["operator_telemetry", "Telemetry"],
-                    ["primary_radar", "Radar"],
-                    ["space_ir", "Space IR"],
-                  ] as const
-                ).map(([key, label]) => {
-                  const on = sensors[key];
-                  return (
-                    <button
-                      key={key}
-                      className={`flight-tab ${on ? "active" : ""}`}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 4,
-                        padding: "5px 4px",
-                        fontSize: 9.5,
-                      }}
-                      onClick={() => onToggleSensor(key)}
-                      title="Toggle this sensor's track. The backend fuses the locked sensors' position errors (inverse-variance) and scales the dispersion uncertainty both engines run with."
-                    >
-                      <span
-                        className="status-dot"
-                        style={{ background: on ? "#22c55e" : "#ef4444" }}
-                      />
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              {metrics && metrics.sensor_sigma_km !== null && (
-                <div
-                  className="mono"
-                  style={{ fontSize: 9.5, color: "var(--text-muted)", display: "flex", justifyContent: "space-between" }}
-                  title="Fused 1σ breakup-position error and the uncertainty scale the dispersion ran with"
-                >
-                  <span>fused σ {metrics.sensor_sigma_km.toFixed(2)} km</span>
-                  <span style={{ color: metrics.uncertainty_capped ? "#fca5a5" : undefined }}>
-                    run at {metrics.effective_uncertainty_scale.toFixed(2)}×
-                    {metrics.uncertainty_capped ? " (max)" : ""}
-                  </span>
-                </div>
+            )}
+            {metrics?.engine_note && <p className="note warn">{metrics.engine_note}</p>}
+          </section>
+
+          <section className="panel-section">
+            <div className="section-label">
+              <span>Breakup</span>
+              {isCustom && (
+                <span className="muted mono">
+                  {request.custom_breakup_lat!.toFixed(2)}°, {request.custom_breakup_lon!.toFixed(2)}°
+                </span>
               )}
             </div>
-            {sim && (
-              <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>Wind:</span>
-                  <span className="mono">{sim.engine_metrics.wind_source}</span>
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>Traffic:</span>
-                  <span className="mono">{sim.engine_metrics.flight_source}</span>
-                </div>
+            <button className={`btn-action ${dropPinMode ? "active" : ""}`} onClick={onToggleDropPin}>
+              <Crosshair size={13} />
+              <span>
+                {dropPinMode ? "Click the map (Esc to cancel)" : isCustom ? "Move breakup point" : "Place breakup on map"}
+              </span>
+            </button>
+            {isCustom && (
+              <Slider
+                label="Heading"
+                value={`${(request.custom_heading_deg ?? 85).toFixed(0)}°`}
+                min={0}
+                max={355}
+                step={5}
+                current={request.custom_heading_deg ?? 85}
+                onChange={(v) => onUpdateRequest({ custom_heading_deg: v })}
+              />
+            )}
+          </section>
+
+          <section className="panel-section">
+            <div className="section-label">
+              <span>Data</span>
+              {metrics && (
+                <span className="muted" title={`Wind: ${metrics.wind_source} · Traffic: ${metrics.flight_source}`}>
+                  {metrics.wind_source.includes("live") || metrics.flight_source.includes("live") ? "live" : "cached"}
+                </span>
+              )}
+            </div>
+            <div className="field-row">
+              <span>
+                Live wind <span className="muted">· Open-Meteo</span>
+              </span>
+              <Switch
+                label="Live wind"
+                on={request.use_live_wind}
+                onChange={() => onUpdateRequest({ use_live_wind: !request.use_live_wind })}
+              />
+            </div>
+            <div className="field-row">
+              <span>
+                Live traffic <span className="muted">· OpenSky</span>
+              </span>
+              <Switch
+                label="Live traffic"
+                on={request.use_live_flights}
+                onChange={() => onUpdateRequest({ use_live_flights: !request.use_live_flights })}
+              />
+            </div>
+          </section>
+
+          <section className="panel-section">
+            <div className="section-label">
+              <span>Tracking sensors</span>
+              <span className={lockedCount === 3 ? "muted" : lockedCount === 0 ? "text-bad" : "text-warn"}>
+                {lockedCount === 0 ? "no track" : `${lockedCount} of 3 locked`}
+              </span>
+            </div>
+            <div className="chip-row">
+              {SENSOR_CHIPS.map(([key, label]) => (
+                <button
+                  key={key}
+                  className={`chip ${sensors[key] ? "on" : ""}`}
+                  onClick={() => onToggleSensor(key)}
+                  aria-pressed={sensors[key]}
+                  title="Toggle this sensor's track. Locked sensors are fused by inverse-variance weighting; fewer sensors widen the debris volumes."
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {metrics && metrics.sensor_sigma_km !== null && (
+              <div className="meta-line">
+                <span>
+                  Position error {metrics.sensor_sigma_km.toFixed(2)} km · uncertainty {metrics.effective_uncertainty_scale.toFixed(2)}×
+                  {metrics.uncertainty_capped ? " (max)" : ""}
+                </span>
               </div>
             )}
-          </div>
+          </section>
+
+          <footer className="panel-footer meta-line">
+            <span>
+              {globalStats.shown.toLocaleString()} planes · {spaceStats.count} satellites
+            </span>
+            <button
+              className="icon-btn small"
+              onClick={() => {
+                onRefreshGlobal();
+                onRefreshSpace();
+              }}
+              title={`Refresh live traffic (${globalStats.source}) and satellites (${spaceStats.source})`}
+              aria-label="Refresh live traffic and satellites"
+            >
+              <RefreshCw size={12} />
+            </button>
+          </footer>
         </>
       )}
 
-      {/* TAB 2: ATMOSPHERIC, BREAKUP & SAFETY WHAT-IF */}
       {tab === "whatif" && (
-        <div className="section-card">
-          <div className="section-title">
-            <span>What-if inputs</span>
-            <Activity size={12} color="#71717a" />
-          </div>
-
+        <section className="panel-section">
+          <Slider
+            label="Wind speed"
+            value={`${request.wind_speed_multiplier.toFixed(2)}×`}
+            min={0.4}
+            max={2.2}
+            step={0.05}
+            current={request.wind_speed_multiplier}
+            onChange={(v) => onUpdateRequest({ wind_speed_multiplier: v })}
+          />
+          <Slider
+            label="Wind direction shift"
+            value={`${request.wind_dir_offset_deg >= 0 ? "+" : ""}${request.wind_dir_offset_deg.toFixed(0)}°`}
+            min={-60}
+            max={60}
+            step={5}
+            current={request.wind_dir_offset_deg}
+            onChange={(v) => onUpdateRequest({ wind_dir_offset_deg: v })}
+          />
+          <Slider
+            label="Breakup altitude"
+            value={`${request.breakup_alt_km.toFixed(0)} km`}
+            min={45}
+            max={90}
+            step={1}
+            current={request.breakup_alt_km}
+            onChange={(v) => onUpdateRequest({ breakup_alt_km: v })}
+          />
+          <Slider
+            label="Uncertainty"
+            value={
+              metrics && Math.abs(metrics.effective_uncertainty_scale - request.uncertainty_scale) > 0.005
+                ? `${request.uncertainty_scale.toFixed(2)}× → ${metrics.effective_uncertainty_scale.toFixed(2)}×`
+                : `${request.uncertainty_scale.toFixed(2)}×`
+            }
+            min={0.8}
+            max={2.5}
+            step={0.05}
+            current={request.uncertainty_scale}
+            onChange={(v) => onUpdateRequest({ uncertainty_scale: v })}
+          />
           <div className="slider-row">
-            <div className="slider-label">
-              <span>Wind speed</span>
-              <span className="mono">{request.wind_speed_multiplier.toFixed(2)}×</span>
-            </div>
-            <input
-              type="range"
-              min={0.4}
-              max={2.2}
-              step={0.05}
-              value={request.wind_speed_multiplier}
-              onChange={(e) =>
-                onUpdateRequest({ wind_speed_multiplier: parseFloat(e.target.value) })
-              }
-            />
-          </div>
-
-          <div className="slider-row">
-            <div className="slider-label">
-              <span>Wind direction shift</span>
-              <span className="mono">
-                {request.wind_dir_offset_deg >= 0 ? "+" : ""}
-                {request.wind_dir_offset_deg.toFixed(0)}°
-              </span>
-            </div>
-            <input
-              type="range"
-              min={-60}
-              max={60}
-              step={5}
-              value={request.wind_dir_offset_deg}
-              onChange={(e) =>
-                onUpdateRequest({ wind_dir_offset_deg: parseFloat(e.target.value) })
-              }
-            />
-          </div>
-
-          <div className="slider-row">
-            <div className="slider-label">
-              <span>Breakup altitude</span>
-              <span className="mono">{request.breakup_alt_km.toFixed(0)} km</span>
-            </div>
-            <input
-              type="range"
-              min={45}
-              max={90}
-              step={1}
-              value={request.breakup_alt_km}
-              onChange={(e) =>
-                onUpdateRequest({ breakup_alt_km: parseFloat(e.target.value) })
-              }
-            />
-          </div>
-
-          <div className="slider-row">
-            <div className="slider-label">
-              <span>Uncertainty</span>
-              <span className="mono">
-                {request.uncertainty_scale.toFixed(2)}×
-                {metrics && Math.abs(metrics.effective_uncertainty_scale - request.uncertainty_scale) > 0.005
-                  ? ` → ${metrics.effective_uncertainty_scale.toFixed(2)}× w/ sensors`
-                  : ""}
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0.8}
-              max={2.5}
-              step={0.05}
-              value={request.uncertainty_scale}
-              onChange={(e) =>
-                onUpdateRequest({ uncertainty_scale: parseFloat(e.target.value) })
-              }
-            />
-          </div>
-
-          <div className="slider-row" style={{ paddingTop: 4 }}>
-            <div className="slider-label">
+            <span className="slider-label">
               <span>Risk target (max Pc per flight)</span>
-              <span className="mono" style={{ color: "var(--text-primary)" }}>
-                {request.risk_threshold_pc.toExponential(0)}
-              </span>
-            </div>
-            <div className="seg-3">
-              {[
-                { val: 1e-6, label: "10⁻⁶", sub: "Looser" },
-                { val: 1e-7, label: "10⁻⁷", sub: "Default" },
-                { val: 1e-8, label: "10⁻⁸", sub: "Stricter" },
-              ].map((opt) => (
+            </span>
+            <div className="segmented full">
+              {RISK_TARGETS.map((opt) => (
                 <button
                   key={opt.val}
-                  className={`seg-btn ${
-                    Math.abs(request.risk_threshold_pc - opt.val) < opt.val * 0.2 ? "active" : ""
-                  }`}
-                  style={{ padding: "5px 4px", textAlign: "center" }}
+                  className={`seg mono ${Math.abs(request.risk_threshold_pc - opt.val) < opt.val * 0.2 ? "on" : ""}`}
                   onClick={() => onUpdateRequest({ risk_threshold_pc: opt.val })}
                 >
-                  <span className="mono">{opt.label}</span>
-                  <span className="seg-sub">{opt.sub}</span>
+                  {opt.label}
                 </button>
               ))}
             </div>
           </div>
-        </div>
+        </section>
       )}
 
-      {/* TAB 3: TOP-DOWN ALTITUDE CASCADE & ANSP AUTHORITY GATE */}
-      {tab === "altitudes" && (
-        <div className="section-card">
-          <div className="section-title">
-            <span>Band reopening</span>
-            <Layers size={12} color="#71717a" />
+      {tab === "bands" && (
+        <section className="panel-section">
+          <div className="field-row">
+            <span>
+              Controller approval
+              <span className="field-hint">Keep each band closed until approved (A)</span>
+            </span>
+            <Switch label="Controller approval" on={authorityGateMode} onChange={onToggleAuthorityGate} />
           </div>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              padding: "6px 8px",
-              background: "var(--bg-card)",
-              border: "1px solid var(--border-subtle)",
-              borderRadius: 5,
-            }}
-          >
-            <div>
-              <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--text-primary)" }}>
-                Controller approval
-              </div>
-              <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                Keep each band closed until approved (A)
-              </div>
-            </div>
-            <button
-              className={`speed-pill ${authorityGateMode ? "active" : ""}`}
-              onClick={onToggleAuthorityGate}
-            >
-              {authorityGateMode ? "On" : "Off"}
-            </button>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <div className="band-list">
             {(sim?.band_reopen_schedule ?? []).map((band) => {
               const extraHold = bandHoldExtraMin[band.band_id] ?? 0;
               const effectiveReopen = Math.min(60, band.reopen_min + extraHold);
@@ -576,56 +368,40 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 currentTimeMin >= effectiveReopen &&
                 !approvedBands[band.band_id];
               const isHeld =
-                rawActive ||
-                (extraHold > 0 && currentTimeMin < effectiveReopen) ||
-                awaitingApproval;
+                rawActive || (extraHold > 0 && currentTimeMin < effectiveReopen) || awaitingApproval;
+              const state = awaitingApproval ? "ready" : isHeld ? "closed" : "open";
               return (
-                <div
-                  key={band.band_id}
-                  className={`band-row ${isHeld ? "restricted" : "open"}`}
-                  style={{ flexDirection: "column", alignItems: "stretch", gap: 5 }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 11 }}>{band.band_label}</div>
-                      <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                        {band.first_active_min === null
-                          ? "Never affected"
-                          : `Reopens T+${effectiveReopen} min${extraHold > 0 ? ` (held ${extraHold} min)` : ""}`}
-                      </div>
-                    </div>
-                    <span
-                      className={`badge ${
-                        awaitingApproval ? "badge-amber" : isHeld ? "badge-red" : "badge-green"
-                      }`}
-                    >
-                      {awaitingApproval ? "Ready" : isHeld ? "Closed" : "Open"}
+                <div key={band.band_id} className="band-item">
+                  <div className="row-between">
+                    <span className="mono strong">{band.band_label}</span>
+                    <span className={`status status-${state}`}>
+                      {state === "ready" ? "Ready" : state === "closed" ? "Closed" : "Open"}
                     </span>
                   </div>
-                  {band.first_active_min !== null && isHeld && (
-                    <div style={{ display: "flex", gap: 4 }}>
-                      {awaitingApproval && (
-                        <button
-                          className="flight-tab active"
-                          style={{ color: "#86efac", borderColor: "rgba(34,197,94,0.35)" }}
-                          onClick={() => onApproveBand(band.band_id)}
-                        >
-                          Approve
+                  <div className="row-between">
+                    <span className="muted">
+                      {band.first_active_min === null
+                        ? "Never affected"
+                        : `Reopens T+${effectiveReopen} min${extraHold > 0 ? ` (held ${extraHold} min)` : ""}`}
+                    </span>
+                    {band.first_active_min !== null && isHeld && (
+                      <span className="row-gap">
+                        {awaitingApproval && (
+                          <button className="link" onClick={() => onApproveBand(band.band_id)}>
+                            Approve
+                          </button>
+                        )}
+                        <button className="link" onClick={() => onHoldBand(band.band_id)}>
+                          Hold 10 min
                         </button>
-                      )}
-                      <button
-                        className="flight-tab"
-                        onClick={() => onHoldBand(band.band_id)}
-                      >
-                        Hold 10 min
-                      </button>
-                    </div>
-                  )}
+                      </span>
+                    )}
+                  </div>
                 </div>
               );
             })}
           </div>
-        </div>
+        </section>
       )}
     </aside>
   );

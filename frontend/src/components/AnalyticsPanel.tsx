@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { FileText, PanelRightClose, Video, X } from "lucide-react";
+import { ChevronRight, FileText, PanelRightClose, Video, X } from "lucide-react";
 import type { BandReopenInfo, FlightPathResult, SimulationResponse } from "../types";
 
 interface AnalyticsPanelProps {
@@ -16,6 +16,13 @@ interface AnalyticsPanelProps {
 }
 
 type FlightFilter = "all" | "saved" | "rerouted" | "blocked";
+
+const FILTERS: [FlightFilter, string][] = [
+  ["all", "All"],
+  ["blocked", "Blocked"],
+  ["rerouted", "Rerouted"],
+  ["saved", "Unchanged"],
+];
 
 const SUPERSCRIPT = "⁰¹²³⁴⁵⁶⁷⁸⁹";
 const pow10 = (exp: number) => `10⁻${String(exp).replace(/\d/g, (d) => SUPERSCRIPT[Number(d)])}`;
@@ -38,90 +45,53 @@ const ReopenGanttChart: React.FC<{
   schedule: BandReopenInfo[];
   currentTimeMin: number;
 }> = ({ schedule, currentTimeMin }) => {
-  const width = 290;
-  const rowH = 20;
-  const leftPad = 76;
-  const chartW = width - leftPad - 8;
-  const height = schedule.length * rowH + 18;
+  const width = 280;
+  const rowH = 18;
+  const leftPad = 74;
+  const chartW = width - leftPad - 6;
+  const rowsH = schedule.length * rowH;
+  const height = rowsH + 16;
   const playX = leftPad + (Math.min(60, Math.max(0, currentTimeMin)) / 60) * chartW;
 
   return (
     <svg width="100%" viewBox={`0 0 ${width} ${height}`} style={{ display: "block" }}>
-      {[0, 20, 40, 60].map((tick) => {
+      {[0, 15, 30, 45, 60].map((tick) => {
         const x = leftPad + (tick / 60) * chartW;
         return (
-          <g key={tick}>
-            <line
-              x1={x}
-              y1={2}
-              x2={x}
-              y2={schedule.length * rowH + 2}
-              stroke="rgba(255,255,255,0.08)"
-              strokeDasharray="2 2"
-            />
-            <text
-              x={x}
-              y={height - 2}
-              textAnchor="middle"
-              fill="#71717a"
-              fontSize="8.5"
-              fontFamily="var(--font-mono)"
-            >
-              T+{tick}
-            </text>
-          </g>
+          <text
+            key={tick}
+            x={x}
+            y={height - 2}
+            textAnchor={tick === 0 ? "start" : tick === 60 ? "end" : "middle"}
+            fill="#6e6e78"
+            fontSize="8.5"
+            fontFamily="var(--font-mono)"
+          >
+            {tick}
+          </text>
         );
       })}
 
       {schedule.map((band, idx) => {
-        const y = idx * rowH + 4;
+        const y = idx * rowH;
         const startMin = band.first_active_min ?? 0;
         const endMin = band.first_active_min === null ? 0 : band.reopen_min;
         const x1 = leftPad + (startMin / 60) * chartW;
         const barW = Math.max(0, ((endMin - startMin) / 60) * chartW);
-        const colors = ["#dc2626", "#ea580c", "#d97706", "#ca8a04"];
         return (
           <g key={band.band_id}>
-            <text
-              x={0}
-              y={y + 10}
-              fill="#a1a1aa"
-              fontSize="9"
-              fontFamily="var(--font-mono)"
-            >
+            <text x={0} y={y + 11} fill="#a0a0a8" fontSize="9.5" fontFamily="var(--font-mono)">
               {band.band_label}
             </text>
-            <rect
-              x={leftPad}
-              y={y + 1}
-              width={chartW}
-              height={11}
-              rx={2}
-              fill="rgba(255, 255, 255, 0.06)"
-            />
+            <rect x={leftPad} y={y + 4} width={chartW} height={8} rx={1.5} fill="rgba(255,255,255,0.05)" />
             {barW > 0 && (
-              <rect
-                x={x1}
-                y={y + 1}
-                width={barW}
-                height={11}
-                rx={2}
-                fill={colors[idx] ?? "#d97706"}
-                fillOpacity={0.85}
-              />
+              <rect x={x1} y={y + 4} width={barW} height={8} rx={1.5} fill="#e5534b" fillOpacity={0.8} />
             )}
           </g>
         );
       })}
 
-      <line
-        x1={playX}
-        y1={0}
-        x2={playX}
-        y2={schedule.length * rowH + 4}
-        stroke="#f4f4f5"
-        strokeWidth={1.5}
-      />
+      <line x1={playX} y1={0} x2={playX} y2={rowsH + 2} stroke="#ececee" strokeWidth={1.25} />
     </svg>
   );
 };
@@ -133,12 +103,12 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
   onSelectCallsign,
   followFlight,
   onToggleFollowFlight,
-  onOpenValidation,
   adjustedSavings,
   onOpenNotam,
   onCollapse,
 }) => {
   const [filter, setFilter] = useState<FlightFilter>("all");
+  const [showMore, setShowMore] = useState(false);
 
   const filteredFlights = useMemo<FlightPathResult[]>(() => {
     if (!sim) return [];
@@ -157,278 +127,165 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
   );
 
   const econ = sim?.economics;
-  const riskCapExp = sim ? Math.round(-Math.log10(sim.engine_metrics.risk_threshold_pc)) : 7;
+  const threshold = sim?.engine_metrics.risk_threshold_pc ?? 1e-7;
+  const riskExp = Math.round(-Math.log10(threshold));
+  const openPct = econ ? (adjustedSavings ? adjustedSavings.pct : econ.volume_hours_saved_pct) : null;
 
   return (
     <aside className="right-rail glass-panel">
-      <div className="rail-header-wrap">
-        <div className="section-title">
-          <span>Results</span>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <button
-              className={`badge ${!econ || econ.risk_compliant ? "badge-green" : "badge-red"}`}
-              style={{ cursor: "pointer" }}
-              onClick={onOpenValidation}
-              title="Highest computed per-flight Pc against the target"
-            >
-              {!econ || econ.risk_compliant
-                ? `All flights below ${pow10(riskCapExp)}`
-                : `${econ.risk_violations} above ${pow10(riskCapExp)}`}
-            </button>
-            <button className="rail-collapse-btn" onClick={onCollapse} title="Hide panel">
-              <PanelRightClose size={12} />
-            </button>
-          </div>
-        </div>
-      </div>
+      <header className="panel-header">
+        <span className="panel-title">Results</span>
+        <button className="icon-btn small" onClick={onCollapse} title="Hide panel" aria-label="Hide panel">
+          <PanelRightClose size={14} />
+        </button>
+      </header>
 
-      {/* Flat Hero Impact Section */}
-      <div className="hero-impact-card">
-        <div className="hero-stat-row">
-          <div>
-            <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-              Airspace freed vs static closure
-            </div>
-            <div className="hero-pct mono">
-              {econ ? `${adjustedSavings ? adjustedSavings.pct : econ.volume_hours_saved_pct}%` : "--"}
-            </div>
-          </div>
-          <div style={{ textAlign: "right" }}>
-            <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>Est. airline savings</div>
-            <div className="mono" style={{ fontSize: 16, fontWeight: 600, color: "var(--text-primary)" }}>
-              {econ ? `$${(adjustedSavings ? adjustedSavings.usd : econ.total_economic_savings_usd).toLocaleString()}` : "--"}
-            </div>
-          </div>
+      <section className="panel-section">
+        <div className="headline">{openPct !== null ? `${openPct}%` : "--"}</div>
+        <div className="headline-sub">of the static closure's airspace stays open</div>
+        <div className="meter">
+          <div className="meter-fill" style={{ width: `${Math.min(100, openPct ?? 0)}%` }} />
         </div>
+        {econ && (
+          <ul className="facts">
+            <li>
+              <strong className="mono">
+                {econ.flights_kept_operational} of {econ.static_blocked_flights}
+              </strong>{" "}
+              blocked flights keep flying
+            </li>
+            <li className={econ.risk_compliant ? "ok" : "bad"}>
+              <span className="dot" />
+              {econ.risk_compliant
+                ? `Every flight below Pc ${pow10(riskExp)}`
+                : `${econ.risk_violations} flight${econ.risk_violations === 1 ? "" : "s"} above Pc ${pow10(riskExp)}`}
+            </li>
+          </ul>
+        )}
+      </section>
 
-        {/* Visual Static vs 4D-DAOS Bar */}
-        <div className="hero-compare-bar" title="Share of the static closure's volume-hours that stay open">
-          <div
-            className="hero-compare-fill"
-            style={{
-              width: `${
-                econ ? Math.min(100, adjustedSavings ? adjustedSavings.pct : econ.volume_hours_saved_pct) : 0
-              }%`,
-            }}
-          />
-        </div>
-
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            fontSize: 10.5,
-            color: "var(--text-secondary)",
-          }}
-        >
-          <span>
-            <strong className="mono" style={{ color: "var(--text-primary)", fontWeight: 600 }}>
-              {econ ? `${econ.flights_kept_operational} of ${econ.static_blocked_flights}` : "--"}
-            </strong>{" "}
-            blocked flights kept moving
-          </span>
-          <span className="mono" style={{ color: "var(--text-muted)" }}>
-            {econ ? `${econ.daos_rerouted_flights} rerouted` : ""}
-          </span>
-        </div>
-      </div>
-
-      {/* Hairline-Grid 2x2 Telemetry Strip */}
-      <div className="telemetry-mini-grid">
-        <div className="telemetry-cell">
-          <div className="telemetry-cell-label">Delay avoided</div>
-          <div className="telemetry-cell-val mono">
-            {econ ? `${Math.round(adjustedSavings ? adjustedSavings.delayMin : econ.delay_minutes_saved).toLocaleString()} min` : "--"}
-          </div>
-        </div>
-        <div className="telemetry-cell">
-          <div className="telemetry-cell-label">CO₂ avoided (est.)</div>
-          <div className="telemetry-cell-val mono">
-            {econ ? `${(econ.co2_saved_kg / 1000).toFixed(1)} t` : "--"}
-          </div>
-        </div>
-        <div className="telemetry-cell">
-          <div className="telemetry-cell-label">Highest flight Pc</div>
-          <div className="telemetry-cell-val mono">
-            {econ ? econ.max_aircraft_risk_pc.toExponential(1) : "--"}
-          </div>
-        </div>
-        <div className="telemetry-cell">
-          <div className="telemetry-cell-label">Compute time</div>
-          <div className="telemetry-cell-val mono">
-            {sim ? `${sim.engine_metrics.compute_time_ms} ms` : "--"}
-          </div>
-        </div>
-      </div>
-
-      {/* Selected Flight Dispatch Comparison Card */}
       {selectedFlight && (
-        <div className="dispatch-card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span className="mono" style={{ fontWeight: 600, color: "var(--text-primary)", fontSize: 11.5 }}>
-              {selectedFlight.callsign} · {selectedFlight.origin}→{selectedFlight.destination}
+        <section className="panel-section flight-detail">
+          <div className="row-between">
+            <span className="mono strong">
+              {selectedFlight.callsign}{" "}
+              <span className="muted">
+                {selectedFlight.origin}→{selectedFlight.destination}
+              </span>
             </span>
-            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <div className="row-gap">
               <button
-                className={`speed-pill ${followFlight ? "active" : ""}`}
-                style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                className={`chip ${followFlight ? "on" : ""}`}
                 onClick={onToggleFollowFlight}
                 title="Chase camera (C)"
               >
-                <Video size={10} />
-                <span>{followFlight ? "Following" : "Follow"}</span>
+                <Video size={11} />
+                {followFlight ? "Following" : "Follow"}
               </button>
-              <button
-                className="rail-collapse-btn"
-                onClick={() => onSelectCallsign(null)}
-                title="Close"
-                style={{ width: 20, height: 20 }}
-              >
-                <X size={11} />
+              <button className="icon-btn small" onClick={() => onSelectCallsign(null)} title="Close" aria-label="Close">
+                <X size={13} />
               </button>
             </div>
           </div>
-          <div style={{ fontSize: 10.5, color: "var(--text-secondary)" }}>
-            {selectedFlight.airline} · {selectedFlight.aircraft_type} · FL{selectedFlight.cruise_fl}
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, fontSize: 10 }}>
-            <div style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.2)", padding: "4px 6px", borderRadius: 4 }}>
-              <div style={{ color: "#fca5a5", fontWeight: 600 }}>Static closure</div>
-              <div>{selectedFlight.static_status === "BLOCKED" ? "Blocked" : "Not affected"}</div>
-            </div>
-            <div style={{ background: "rgba(34,197,94,0.08)", border: "1px solid rgba(34,197,94,0.2)", padding: "4px 6px", borderRadius: 4 }}>
-              <div style={{ color: "#86efac", fontWeight: 600 }}>Dynamic</div>
-              <div>{ACTION_LABEL[selectedFlight.reroute_type]}</div>
-            </div>
-          </div>
-          <div style={{ fontSize: 10.5, color: "var(--text-secondary)" }}>{selectedFlight.reroute_note}</div>
-          <div
-            className="mono"
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              fontSize: 10,
-              paddingTop: 5,
-              borderTop: "1px solid var(--border-subtle)",
-            }}
-          >
-            <span style={{ color: "var(--text-muted)" }}>
-              Pc {selectedFlight.unmitigated_risk_pc.toExponential(1)} →{" "}
-              <strong
-                style={{
-                  color:
-                    sim && selectedFlight.max_risk_pc >= sim.engine_metrics.risk_threshold_pc
-                      ? "#f87171"
-                      : "var(--text-primary)",
-                }}
-              >
+          <dl className="kv">
+            <dt>Aircraft</dt>
+            <dd>
+              {selectedFlight.airline} · {selectedFlight.aircraft_type} · FL{selectedFlight.cruise_fl}
+            </dd>
+            <dt>Static closure</dt>
+            <dd>{selectedFlight.static_status === "BLOCKED" ? "Blocked" : "Not affected"}</dd>
+            <dt>Dynamic</dt>
+            <dd>{ACTION_LABEL[selectedFlight.reroute_type]}</dd>
+            <dt>Pc</dt>
+            <dd className="mono">
+              {selectedFlight.unmitigated_risk_pc.toExponential(1)} →{" "}
+              <span className={selectedFlight.max_risk_pc >= threshold ? "text-bad" : ""}>
                 {selectedFlight.max_risk_pc.toExponential(1)}
-              </strong>
-            </span>
-            <span style={{ color: "var(--text-primary)", fontWeight: 600 }}>
-              {selectedFlight.delay_saved_min} min · ${selectedFlight.cost_saved_usd.toLocaleString()} saved
-            </span>
-          </div>
-        </div>
+              </span>
+            </dd>
+            <dt>Saved</dt>
+            <dd className="mono">
+              {selectedFlight.delay_saved_min} min · ${selectedFlight.cost_saved_usd.toLocaleString()}
+            </dd>
+          </dl>
+          <p className="note">{selectedFlight.reroute_note}</p>
+        </section>
       )}
 
-      {/* Top-Down Reopening Timeline Gantt */}
-      <div className="section-card">
-        <div className="section-title">
-          <span>Band closures, T+0 to T+60 min</span>
+      <section className="panel-section">
+        <div className="section-label">
+          <span>Band closures</span>
+          <span className="muted">minutes after breakup</span>
         </div>
-        {sim && (
-          <ReopenGanttChart
-            schedule={sim.band_reopen_schedule}
-            currentTimeMin={currentTimeMin}
-          />
-        )}
-      </div>
+        {sim && <ReopenGanttChart schedule={sim.band_reopen_schedule} currentTimeMin={currentTimeMin} />}
+      </section>
 
-      {/* Flight Impact Inspector */}
-      <div className="section-card" style={{ flex: 1, minHeight: 180 }}>
-        <div className="section-title">
-          <span>Flights ({filteredFlights.length})</span>
+      <section className="panel-section grow">
+        <div className="section-label">
+          <span>Flights</span>
+          <span className="muted mono">{filteredFlights.length}</span>
         </div>
-
-        <div className="flight-tabs">
-          {(
-            [
-              ["all", "All"],
-              ["blocked", "Blocked"],
-              ["saved", "Unchanged"],
-              ["rerouted", "Rerouted"],
-            ] as [FlightFilter, string][]
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              className={`flight-tab ${filter === id ? "active" : ""}`}
-              onClick={() => setFilter(id)}
-            >
+        <nav className="text-tabs">
+          {FILTERS.map(([id, label]) => (
+            <button key={id} className={filter === id ? "on" : ""} onClick={() => setFilter(id)}>
               {label}
             </button>
           ))}
-        </div>
-
+        </nav>
         <div className="flight-list">
           {filteredFlights.map((f) => {
             const isSel = selectedCallsign === f.callsign;
-            const badgeClass =
-              f.daos_status === "CLEAR"
-                ? "badge-green"
-                : f.daos_status === "REROUTED"
-                ? "badge-amber"
-                : "badge-red";
             return (
-              <div
+              <button
                 key={f.callsign}
-                className={`flight-item ${isSel ? "selected" : ""}`}
+                className={`flight-row ${isSel ? "selected" : ""}`}
                 onClick={() => onSelectCallsign(isSel ? null : f.callsign)}
+                title={f.reroute_note}
               >
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    marginBottom: 2,
-                  }}
-                >
-                  <span className="mono" style={{ fontWeight: 700, fontSize: 11 }}>
-                    {f.callsign}{" "}
-                    <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
-                      {f.origin}→{f.destination} · FL{f.cruise_fl}
-                    </span>
-                  </span>
-                  <span className={`badge ${badgeClass}`}>{STATUS_LABEL[f.daos_status]}</span>
-                </div>
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    fontSize: 10,
-                    color: "var(--text-secondary)",
-                  }}
-                >
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 195 }}>
-                    {f.reroute_note}
-                  </span>
-                  <span className="mono" style={{ color: f.cost_saved_usd > 0 ? "#d4d4d8" : "#71717a" }}>
-                    {f.cost_saved_usd > 0 ? `+$${f.cost_saved_usd.toLocaleString()}` : "$0"}
-                  </span>
-                </div>
-              </div>
+                <span className="mono strong">{f.callsign}</span>
+                <span className="muted mono">
+                  {f.origin}→{f.destination}
+                </span>
+                <span className={`status status-${f.daos_status.toLowerCase()}`}>{STATUS_LABEL[f.daos_status]}</span>
+              </button>
             );
           })}
         </div>
-      </div>
+      </section>
 
-      {/* Digital NOTAM Export Trigger */}
-      <div style={{ padding: "10px 12px" }}>
-        <button className="btn-action primary" onClick={onOpenNotam}>
+      {econ && sim && (
+        <section className="panel-section">
+          <button className="disclosure" onClick={() => setShowMore((v) => !v)} aria-expanded={showMore}>
+            <ChevronRight size={12} className={showMore ? "rot" : ""} />
+            More numbers
+          </button>
+          {showMore && (
+            <dl className="kv">
+              <dt>Delay avoided</dt>
+              <dd className="mono">
+                {Math.round(adjustedSavings ? adjustedSavings.delayMin : econ.delay_minutes_saved).toLocaleString()} min
+              </dd>
+              <dt>Airline savings (est.)</dt>
+              <dd className="mono">
+                ${(adjustedSavings ? adjustedSavings.usd : econ.total_economic_savings_usd).toLocaleString()}
+              </dd>
+              <dt>CO₂ avoided (est.)</dt>
+              <dd className="mono">{(econ.co2_saved_kg / 1000).toFixed(1)} t</dd>
+              <dt>Highest flight Pc</dt>
+              <dd className="mono">{econ.max_aircraft_risk_pc.toExponential(1)}</dd>
+              <dt>Compute time</dt>
+              <dd className="mono">{sim.engine_metrics.compute_time_ms} ms</dd>
+            </dl>
+          )}
+        </section>
+      )}
+
+      <footer className="panel-footer">
+        <button className="btn-action" onClick={onOpenNotam}>
           <FileText size={13} />
           <span>Export NOTAM</span>
         </button>
-      </div>
+      </footer>
     </aside>
   );
 };

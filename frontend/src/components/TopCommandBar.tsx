@@ -1,19 +1,16 @@
 import React from "react";
 import {
   Activity,
+  BookOpen,
   Crosshair,
   Eye,
   Globe,
   HelpCircle,
-  Layers3,
   MapPin,
   Maximize2,
   Minimize2,
-  Radar,
+  Plane,
   Satellite,
-  ShieldBan,
-  BookOpen,
-  SplitSquareHorizontal,
 } from "lucide-react";
 import type { ScenarioId, ViewMode } from "../types";
 
@@ -44,6 +41,35 @@ interface TopCommandBarProps {
   onOpenHotkeys: () => void;
 }
 
+const SCENARIO_TABS: [ScenarioId, string][] = [
+  ["caribbean_breakup", "Caribbean"],
+  ["iberian_reentry", "Iberia"],
+  ["cape_canaveral_abort", "Cape"],
+];
+
+const VIEW_TABS: [ViewMode, string, string][] = [
+  ["daos", "Dynamic", "Closures limited by time and altitude (1)"],
+  ["static", "Static", "Conventional full-height closure for the whole hour (2)"],
+  ["compare", "Compare", "Both overlaid (3)"],
+];
+
+const IconButton: React.FC<{
+  title: string;
+  active?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}> = ({ title, active, onClick, children }) => (
+  <button
+    className={`icon-btn ${active ? "on" : ""}`}
+    onClick={onClick}
+    title={title}
+    aria-label={title}
+    aria-pressed={active}
+  >
+    {children}
+  </button>
+);
+
 export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   scenarioId,
   customLat,
@@ -70,39 +96,24 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   onToggleFocus,
   onOpenHotkeys,
 }) => {
+  const isCustom = scenarioId === "custom_global" && customLat !== undefined && customLon !== undefined;
+
   return (
     <header className="top-command-bar">
-      {/* Left Zone: Brand + Scenario Pills */}
       <div className="cmd-zone">
-        <div className="cmd-brand">
-          <Radar size={14} color="#e4e4e7" />
-          <span>4D-DAOS</span>
-        </div>
-
-        <div className="cmd-pill-group">
-          <button
-            className={`mode-btn ${scenarioId === "caribbean_breakup" ? "active-compare" : ""}`}
-            onClick={() => onScenarioChange("caribbean_breakup")}
-          >
-            Caribbean
-          </button>
-          <button
-            className={`mode-btn ${scenarioId === "iberian_reentry" ? "active-compare" : ""}`}
-            onClick={() => onScenarioChange("iberian_reentry")}
-          >
-            Iberia
-          </button>
-          <button
-            className={`mode-btn ${scenarioId === "cape_canaveral_abort" ? "active-compare" : ""}`}
-            onClick={() => onScenarioChange("cape_canaveral_abort")}
-          >
-            Cape
-          </button>
-          {scenarioId === "custom_global" && customLat !== undefined && customLon !== undefined && (
-            <span
-              className="mode-btn active-daos mono"
-              style={{ cursor: "default", fontSize: 10.5 }}
+        <span className="cmd-brand">4D-DAOS</span>
+        <div className="segmented">
+          {SCENARIO_TABS.map(([id, label]) => (
+            <button
+              key={id}
+              className={`seg ${scenarioId === id ? "on" : ""}`}
+              onClick={() => onScenarioChange(id)}
             >
+              {label}
+            </button>
+          ))}
+          {isCustom && (
+            <span className="seg on mono" title="Breakup placed on the map">
               <MapPin size={11} />
               {customLat.toFixed(1)}°, {customLon.toFixed(1)}°
             </span>
@@ -110,128 +121,61 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
         </div>
       </div>
 
-      {/* Center Zone: View Mode Toggle (Hotkeys 1/2/3) */}
-      <div className="cmd-pill-group">
-        <button
-          className={`mode-btn ${viewMode === "daos" ? "active-daos" : ""}`}
-          onClick={() => onViewModeChange("daos")}
-          title="Closures limited by time and altitude (1)"
-        >
-          {viewMode === "daos" ? (
-            <span className="status-dot" style={{ background: "#22c55e" }} />
-          ) : (
-            <Layers3 size={13} />
-          )}
-          <span>Dynamic</span>
-        </button>
-        <button
-          className={`mode-btn ${viewMode === "static" ? "active-static" : ""}`}
-          onClick={() => onViewModeChange("static")}
-          title="Conventional full-height closure for the whole hour (2)"
-        >
-          {viewMode === "static" ? (
-            <span className="status-dot" style={{ background: "#ef4444" }} />
-          ) : (
-            <ShieldBan size={13} />
-          )}
-          <span>Static</span>
-        </button>
-        <button
-          className={`mode-btn ${viewMode === "compare" ? "active-compare" : ""}`}
-          onClick={() => onViewModeChange("compare")}
-          title="Overlay both (3)"
-        >
-          {viewMode === "compare" ? (
-            <span className="status-dot" style={{ background: "#eab308" }} />
-          ) : (
-            <SplitSquareHorizontal size={13} />
-          )}
-          <span>Compare</span>
-        </button>
+      <div className="segmented">
+        {VIEW_TABS.map(([mode, label, title]) => (
+          <button
+            key={mode}
+            className={`seg ${viewMode === mode ? (mode === "static" ? "on static" : "on") : ""}`}
+            onClick={() => onViewModeChange(mode)}
+            title={title}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      {/* Right Zone: Tools & Focus Mode */}
       <div className="cmd-zone">
-        <button
-          className={`mode-btn ${isHorizon ? "active-compare" : ""}`}
-          onClick={onToggleHorizon}
-          title="Side-on view (H)"
-        >
-          <Eye size={13} />
-          <span className="cmd-hide-sm">Horizon</span>
-        </button>
-
-        <div className="cmd-pill-group">
-          <button
-            className={`mode-btn ${showGlobalPlanes ? "active-compare" : ""}`}
+        <div className="icon-group">
+          <IconButton
+            title={
+              globalShownCount > 0
+                ? `Live world traffic (${globalShownCount.toLocaleString()} shown)`
+                : "Live world traffic"
+            }
+            active={showGlobalPlanes}
             onClick={onToggleGlobalPlanes}
-            title="Live worldwide traffic from OpenSky"
           >
-            <Globe size={13} />
-            <span className="mono">
-              {globalShownCount > 0 ? `${(globalShownCount / 1000).toFixed(1)}k` : "World"}
-            </span>
-          </button>
-          <button
-            className={`mode-btn ${isGlobeMode ? "active-compare" : ""}`}
-            onClick={onZoomWorld}
-            title="Switch between globe and regional view (G)"
-          >
-            Globe
-          </button>
-          <button
-            className={`mode-btn ${showSpaceLayer ? "active-daos" : ""}`}
-            onClick={onToggleSpaceLayer}
-            title="Satellites and tracked debris (S)"
-          >
-            <Satellite size={13} />
-            <span className="cmd-hide-sm">Space</span>
-          </button>
+            <Plane size={14} />
+          </IconButton>
+          <IconButton title="Satellites and tracked debris (S)" active={showSpaceLayer} onClick={onToggleSpaceLayer}>
+            <Satellite size={14} />
+          </IconButton>
         </div>
-
-        <button
-          className={`mode-btn ${dropPinMode ? "active-static" : ""}`}
-          onClick={onToggleDropPin}
-          title="Place a breakup anywhere on the map"
-        >
-          <Crosshair size={13} />
-          <span className="cmd-hide-sm">{dropPinMode ? "Click map" : "Pin"}</span>
-        </button>
-
-        <button
-          className={`mode-btn ${showVerticalRadar ? "active-compare" : ""}`}
-          onClick={onToggleVerticalRadar}
-          title="Altitude vs downrange cross-section"
-        >
-          <Activity size={13} />
-          <span className="cmd-hide-sm">Profile</span>
-        </button>
-
-        <button
-          className={`mode-btn ${demoActive ? "active-daos" : ""}`}
-          onClick={onToggleDemo}
-          title="Three-step guided tour"
-        >
-          <BookOpen size={13} />
-          <span className="cmd-hide-sm">{demoActive ? "Exit tour" : "Tour"}</span>
-        </button>
-
-        <button
-          className={`mode-btn ${focusMode ? "active-compare" : ""}`}
-          onClick={onToggleFocus}
-          title="Hide panels (F)"
-        >
-          {focusMode ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-          <span className="cmd-hide-sm">{focusMode ? "Panels" : "Focus"}</span>
-        </button>
-
-        <button
-          className="mode-btn"
-          onClick={onOpenHotkeys}
-          title="Keyboard shortcuts (?)"
-        >
-          <HelpCircle size={13} />
-        </button>
+        <div className="icon-group">
+          <IconButton title="Globe (G)" active={isGlobeMode} onClick={onZoomWorld}>
+            <Globe size={14} />
+          </IconButton>
+          <IconButton title="Side-on view (H)" active={isHorizon} onClick={onToggleHorizon}>
+            <Eye size={14} />
+          </IconButton>
+          <IconButton title="Altitude profile" active={showVerticalRadar} onClick={onToggleVerticalRadar}>
+            <Activity size={14} />
+          </IconButton>
+        </div>
+        <div className="icon-group">
+          <IconButton title="Place a breakup on the map" active={dropPinMode} onClick={onToggleDropPin}>
+            <Crosshair size={14} />
+          </IconButton>
+          <IconButton title={demoActive ? "Exit tour" : "Guided tour"} active={demoActive} onClick={onToggleDemo}>
+            <BookOpen size={14} />
+          </IconButton>
+          <IconButton title={focusMode ? "Show panels (F)" : "Hide panels (F)"} active={focusMode} onClick={onToggleFocus}>
+            {focusMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </IconButton>
+          <IconButton title="Keyboard shortcuts (?)" onClick={onOpenHotkeys}>
+            <HelpCircle size={14} />
+          </IconButton>
+        </div>
       </div>
     </header>
   );

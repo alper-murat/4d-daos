@@ -1,6 +1,7 @@
 import type {
   GlobalPlanesResponse,
   NotamResponse,
+  SafetyCheck,
   SimulationRequest,
   SimulationResponse,
   SpaceCatalogResponse,
@@ -22,6 +23,23 @@ export async function runSimulation(
   if (!res.ok) {
     const detail = await res.text();
     throw new Error(`Simulation failed (${res.status}): ${detail}`);
+  }
+  return res.json();
+}
+
+export async function runSafetyCheck(
+  req: SimulationRequest,
+  signal?: AbortSignal
+): Promise<SafetyCheck> {
+  const res = await fetch(`${API_BASE}/safety-check`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+    signal,
+  });
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(`Safety check failed (${res.status}): ${detail}`);
   }
   return res.json();
 }

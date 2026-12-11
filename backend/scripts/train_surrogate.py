@@ -15,7 +15,7 @@ import numpy as np
 from shapely.geometry import MultiPoint
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
-from app.airspace import BASE_MARGIN_KM, FL_BANDS, VERTICAL_WINDOW_PAD_M
+from app.airspace import BASE_MARGIN_KM, FL_BANDS, swept_slot_points
 from app.ml_surrogate import (
     DATA_DIR,
     FEATURE_NAMES,
@@ -201,21 +201,19 @@ def main() -> None:
 
         base_feats = surrogate_base_features(summary, wind, w_mult, w_dir, alt_km, u_scale)
 
+        # Same targets as the Monte Carlo engine's slices: the debris swept over each slot
+        slots = swept_slot_points(phys)
         for frame in phys.frames:
-            xa_all, xl_all = to_track_frame(frame.x_km, frame.y_km, phi)
-            for b_idx, band in enumerate(FL_BANDS):
+            for b_idx in range(len(FL_BANDS)):
                 row_idx = len(X_rows)
                 X_rows.append([float(frame.time_min), float(b_idx), *base_feats])
                 run_ids.append(run_counter)
 
-                mask = (
-                    frame.hazardous
-                    & (frame.alt_m >= max(1.0, band.lower_m - VERTICAL_WINDOW_PAD_M))
-                    & (frame.alt_m <= band.upper_m + VERTICAL_WINDOW_PAD_M)
-                )
-                cnt = int(np.sum(mask))
-                if cnt >= 3:
-                    pts_km = np.column_stack([xa_all[mask], xl_all[mask]])
+                slot = slots.get((frame.time_min, b_idx))
+                if slot is not None:
+                    cnt = slot.peak_count
+                    xa, xl = to_track_frame(slot.points_km[:, 0], slot.points_km[:, 1], phi)
+                    pts_km = np.column_stack([xa, xl])
                     cx, cy, rx, ry, c2, s2 = _extract_ellipse_target(pts_km)
                     y_active.append(1)
                     y_cx.append(cx)

@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from "react";
 import { ChevronRight, FileText, PanelRightClose, Video, X } from "lucide-react";
-import type { BandReopenInfo, FlightPathResult, SimulationResponse } from "../types";
+import type { BandReopenInfo, FlightPathResult, PlanSafety, SafetyCheck, SimulationResponse } from "../types";
+
+export interface SafetyState {
+  check: SafetyCheck | null;
+  loading: boolean;
+  error: string | null;
+}
 
 interface AnalyticsPanelProps {
   sim: SimulationResponse | null;
@@ -11,6 +17,7 @@ interface AnalyticsPanelProps {
   onToggleFollowFlight: () => void;
   onOpenValidation: () => void;
   adjustedSavings?: { pct: number; usd: number; delayMin: number };
+  safety: SafetyState;
   onOpenNotam: () => void;
   onCollapse: () => void;
 }
@@ -39,6 +46,75 @@ const ACTION_LABEL: Record<FlightPathResult["reroute_type"], string> = {
   SPEED_SHIFT: "Speed change",
   LATERAL_DETOUR: "Lateral detour",
   HOLD_RELEASE: "Hold, then release",
+};
+
+const PLAN_COLUMNS: [PlanSafety["plan"], string][] = [
+  ["do_nothing", "Do nothing"],
+  ["static", "Static"],
+  ["dynamic", "4D plan"],
+];
+
+const fmtKm = (km: number | null) => (km === null ? "none" : `${Math.round(km).toLocaleString()} km`);
+
+/** The plan, the static closure and doing nothing, replayed on debris none of them saw */
+const SafetyCheckTable: React.FC<{ check: SafetyCheck; riskLabel: string }> = ({ check, riskLabel }) => {
+  const byPlan = Object.fromEntries(check.plans.map((p) => [p.plan, p])) as Record<PlanSafety["plan"], PlanSafety>;
+  const rows: [string, string, (p: PlanSafety) => string, (p: PlanSafety) => boolean][] = [
+    ["Flying", "Flights in the air during the hour", (p) => String(p.flights_flying), () => false],
+    [
+      `Over ${riskLabel}`,
+      "Flights whose impact probability, re-scored on the new run, is over the target",
+      (p) => String(p.flights_over_target),
+      (p) => p.flights_over_target > 0,
+    ],
+    [
+      "Debris < 5 NM",
+      "Flights a hazardous fragment came within 5 NM across and 1,000 ft vertically of",
+      (p) => String(p.flights_within_separation),
+      (p) => p.flights_within_separation > 0,
+    ],
+    [
+      "Nearest debris",
+      "Closest hazardous fragment within 1,000 ft vertically of any flight",
+      (p) => fmtKm(p.closest_km),
+      () => false,
+    ],
+  ];
+  return (
+    <div className="check-detail">
+      <table className="check-table">
+        <thead>
+          <tr>
+            <th />
+            {PLAN_COLUMNS.map(([id, label]) => (
+              <th key={id} className={id === "dynamic" ? "strong" : ""}>
+                {label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([label, hint, value, bad]) => (
+            <tr key={label}>
+              <td title={hint}>{label}</td>
+              {PLAN_COLUMNS.map(([id]) => (
+                <td key={id} className={`mono ${bad(byPlan[id]) ? "text-bad" : ""}`}>
+                  {value(byPlan[id])}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="note">
+        <span className={check.contained_pct >= check.containment_target_pct ? "" : "text-warn"}>
+          {check.contained_pct}% of the debris stayed inside the 4D volumes
+        </span>{" "}
+        (target {check.containment_target_pct}%). New run: {check.check_fragments.toLocaleString()} fragments, new
+        seed, sampled every {check.sample_interval_s} s.
+      </p>
+    </div>
+  );
 };
 
 const ReopenGanttChart: React.FC<{
@@ -104,11 +180,13 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
   followFlight,
   onToggleFollowFlight,
   adjustedSavings,
+  safety,
   onOpenNotam,
   onCollapse,
 }) => {
   const [filter, setFilter] = useState<FlightFilter>("all");
   const [showMore, setShowMore] = useState(false);
+  const [showCheck, setShowCheck] = useState(false);
 
   const filteredFlights = useMemo<FlightPathResult[]>(() => {
     if (!sim) return [];
@@ -160,8 +238,31 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
                 ? `Every flight below Pc ${pow10(riskExp)}`
                 : `${econ.risk_violations} flight${econ.risk_violations === 1 ? "" : "s"} above Pc ${pow10(riskExp)}`}
             </li>
+            <li className={safety.check ? (safety.check.passed ? "ok" : "bad") : "pending"}>
+              <span className="dot" />
+              {safety.check ? (
+                <button
+                  className="link fact-link"
+                  onClick={() => setShowCheck((v) => !v)}
+                  aria-expanded={showCheck}
+                  title="Replay this plan, the static closure and doing nothing on a new Monte Carlo run"
+                >
+                  {safety.check.passed
+                    ? "Holds on an independent run"
+                    : `Independent run: ${
+                        safety.check.plans.find((p) => p.plan === "dynamic")?.flights_over_target ?? 0
+                      } flights over target`}
+                  <ChevronRight size={11} className={showCheck ? "rot" : ""} />
+                </button>
+              ) : safety.loading ? (
+                "Checking against an independent run…"
+              ) : (
+                <span title={safety.error ?? undefined}>Independent check unavailable</span>
+              )}
+            </li>
           </ul>
         )}
+        {showCheck && safety.check && <SafetyCheckTable check={safety.check} riskLabel={`Pc ${pow10(riskExp)}`} />}
       </section>
 
       {selectedFlight && (

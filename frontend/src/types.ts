@@ -191,6 +191,34 @@ export interface SimulationResponse {
   reentry_window: ReentryWindow | null;
 }
 
+export interface PlanSafety {
+  plan: "do_nothing" | "static" | "dynamic";
+  flights_flying: number;
+  max_pc: number;
+  flights_over_target: number;
+  expected_hits: number;
+  flights_within_separation: number;
+  closest_km: number | null;
+}
+
+/** Independent check: the plan replayed on a new, larger Monte Carlo run it never saw */
+export interface SafetyCheck {
+  plan_fragments: number;
+  check_fragments: number;
+  sample_interval_s: number;
+  fragment_samples: number;
+  contained_pct: number;
+  static_contained_pct: number;
+  containment_target_pct: number;
+  plans: PlanSafety[];
+  worst_callsign: string | null;
+  worst_planned_pc: number;
+  worst_check_pc: number;
+  risk_threshold_pc: number;
+  passed: boolean;
+  compute_ms: number;
+}
+
 export interface NotamResponse {
   notam_text: string;
   aixm_geojson: Record<string, unknown>;

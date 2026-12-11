@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import numpy as np
 
 from .models import DebrisParticleFrame, WindLayer
@@ -15,6 +15,10 @@ AIRCRAFT_TYPICAL_SPEED_MS = 235.0
 SIM_DURATION_S = 3600
 FRAME_INTERVAL_S = 120  # 2-minute intervals -> 31 frames (0..60 min)
 DT_S = 2.0
+# Top of controlled airspace the hazard volumes cover (FL450) plus the vertical pad
+SNAPSHOT_CEILING_M = 13716.0 + 650.0
+# Snapshots for sweeping each 2-minute hazard slot over the debris motion inside it
+SWEEP_INTERVAL_S = 10.0
 
 # US 1976 Standard Atmosphere reference breakpoints (altitude_m, density_kg_m3)
 _ATMO_ALT_M = np.array(
@@ -43,11 +47,23 @@ class SimulationFrameData:
 
 
 @dataclass
+class FragmentSnapshot:
+    """Hazardous fragments in controlled airspace (below FL450 + pad) at one instant."""
+
+    time_s: float
+    x_km: np.ndarray
+    y_km: np.ndarray
+    alt_m: np.ndarray
+
+
+@dataclass
 class PhysicsRunResult:
     frames: list[SimulationFrameData]
     particle_frames: list[DebrisParticleFrame]
     origin_lat: float
     origin_lon: float
+    # Filled only when run_monte_carlo_dispersion is asked for snapshot_interval_s
+    snapshots: list[FragmentSnapshot] = field(default_factory=list)
 
 
 def atmospheric_density(alt_m: np.ndarray) -> np.ndarray:
@@ -161,6 +177,7 @@ def run_monte_carlo_dispersion(
     num_fragments: int = 2400,
     seed_override: int | None = None,
     release_window_min: float = 0.0,
+    snapshot_interval_s: float | None = SWEEP_INTERVAL_S,
 ) -> PhysicsRunResult:
     """Vectorized 3-DOF ballistic + atmospheric wind-drift debris dispersion simulator.
 
@@ -170,6 +187,10 @@ def run_monte_carlo_dispersion(
     T+0 is the earliest possible breakup, so the nominal breakup is at T+release_window_min.
     Each fragment still stands for one real fragment: the window spreads one event's
     fragments over the places and times it can happen, which is what the risk integrates.
+
+    snapshot_interval_s records the hazardous fragments below SNAPSHOT_CEILING_M every
+    that many seconds (a multiple of DT_S): the hazard slices sweep each 2-minute slot
+    over them. It only reads the state, so the trajectories are the same without it.
     """
     summary = scenario.summary
     alt0_km = breakup_alt_km if breakup_alt_km is not None else summary.default_breakup_alt_km
@@ -320,7 +341,33 @@ def run_monte_carlo_dispersion(
         ]
         particle_frames.append(DebrisParticleFrame(time_min=time_min, points=pts))
 
+    steps_per_snapshot = (
+        max(1, int(round(snapshot_interval_s / DT_S))) if snapshot_interval_s else 0
+    )
+    snapshots: list[FragmentSnapshot] = []
+
+    def _record_snapshot(time_s: float) -> None:
+        v_rel_sq = vx * vx + vy * vy + vz * vz + AIRCRAFT_TYPICAL_SPEED_MS**2
+        hazardous = (
+            (z > 0.0)
+            & (z <= SNAPSHOT_CEILING_M)
+            & (0.5 * mass_kg * v_rel_sq > 15.0)
+            & (mass_kg > 0.001)
+            & survives
+            & released
+        )
+        snapshots.append(
+            FragmentSnapshot(
+                time_s=time_s,
+                x_km=x[hazardous] / 1000.0,
+                y_km=y[hazardous] / 1000.0,
+                alt_m=z[hazardous].copy(),
+            )
+        )
+
     _record_frame(0)
+    if steps_per_snapshot:
+        _record_snapshot(0.0)
 
     for step in range(1, steps_total + 1):
         if window_s > 0.0:
@@ -366,10 +413,13 @@ def run_monte_carlo_dispersion(
 
         if step % steps_per_frame == 0:
             _record_frame(int((step * DT_S) // 60))
+        if steps_per_snapshot and step % steps_per_snapshot == 0:
+            _record_snapshot(step * DT_S)
 
     return PhysicsRunResult(
         frames=frames,
         particle_frames=particle_frames,
         origin_lat=summary.breakup_lat,
         origin_lon=summary.breakup_lon,
+        snapshots=snapshots,
     )

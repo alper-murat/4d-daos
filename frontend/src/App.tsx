@@ -11,9 +11,10 @@ import {
   fetchLiveSpaceCatalog,
   fetchNotam,
   fetchSurrogateValidation,
+  runSafetyCheck,
   runSimulation,
 } from "./api";
-import { AnalyticsPanel } from "./components/AnalyticsPanel";
+import { AnalyticsPanel, type SafetyState } from "./components/AnalyticsPanel";
 import { CameraDock } from "./components/CameraDock";
 import { ControlPanel } from "./components/ControlPanel";
 import { HotkeysModal } from "./components/HotkeysModal";
@@ -173,6 +174,9 @@ export const App: React.FC = () => {
   const [notamLoading, setNotamLoading] = useState<boolean>(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  // Independent safety check of the plan on screen (a slower, separate request)
+  const [safety, setSafety] = useState<SafetyState>({ check: null, loading: false, error: null });
+  const simRequestRef = useRef<SimulationRequest | null>(null);
 
   const focusMode = !leftOpen && !rightOpen;
 
@@ -329,6 +333,7 @@ export const App: React.FC = () => {
       setError(null);
       try {
         const res = await runSimulation(request, ctrl.signal);
+        simRequestRef.current = request;
         setSim(res);
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
@@ -344,6 +349,29 @@ export const App: React.FC = () => {
 
     return () => window.clearTimeout(timer);
   }, [request]);
+
+  // Once the plan has settled, check it against an independent run. It takes about a
+  // second of server time, so wait for slider drags to stop and drop stale results.
+  useEffect(() => {
+    const req = simRequestRef.current;
+    if (!sim || !req) return;
+    setSafety({ check: null, loading: true, error: null });
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const check = await runSafetyCheck(req, ctrl.signal);
+        setSafety({ check, loading: false, error: null });
+      } catch (err) {
+        if ((err as Error).name !== "AbortError") {
+          setSafety({ check: null, loading: false, error: (err as Error).message });
+        }
+      }
+    }, 600);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [sim]);
 
   // Smooth 60fps animation loop for 4D playback
   useEffect(() => {
@@ -889,6 +917,7 @@ export const App: React.FC = () => {
           onToggleFollowFlight={() => setFollowFlight((f) => !f)}
           onOpenValidation={handleOpenValidation}
           adjustedSavings={adjustedSavings}
+          safety={safety}
           onOpenNotam={handleOpenNotam}
           onCollapse={() => setRightOpen(false)}
         />

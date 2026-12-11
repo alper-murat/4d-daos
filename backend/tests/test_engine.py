@@ -9,7 +9,14 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.airspace import build_4d_hazard_slices, compute_band_reopen_schedule
+from app.airspace import (
+    BAND_INDEX,
+    BASE_MARGIN_KM,
+    FL_BANDS,
+    build_4d_hazard_slices,
+    compute_band_reopen_schedule,
+    mc_margins,
+)
 from app.main import app
 from app.ml_surrogate import surrogate_engine
 from app.physics import run_monte_carlo_dispersion
@@ -286,7 +293,7 @@ def test_notam_returns_400_on_value_error(monkeypatch) -> None:
     def _boom(_req):
         raise ValueError("bad scenario")
 
-    monkeypatch.setattr(main_module, "_run_simulation", _boom)
+    monkeypatch.setattr(main_module, "_plan", _boom)
     res = client.post("/api/notam", json={"scenario_id": "caribbean_breakup"})
     assert res.status_code == 400
     assert res.json()["detail"] == "bad scenario"
@@ -376,7 +383,7 @@ from app.traffic import evaluate_traffic_and_economics  # noqa: E402
 
 def test_slice_risk_comes_from_fragment_density() -> None:
     data = client.post(
-        "/api/simulate", json={"scenario_id": "iberian_reentry", "engine": "monte_carlo"}
+        "/api/simulate", json={"scenario_id": "caribbean_breakup", "engine": "monte_carlo"}
     ).json()
     values = set()
     for sl in data["hazard_slices"]:
@@ -440,12 +447,24 @@ def test_conformal_margin_never_below_calibrated() -> None:
     assert relaxed["conformal_coverage_pct"] == nominal["conformal_coverage_pct"]
 
 
-def test_monte_carlo_engine_claims_no_conformal_coverage() -> None:
-    m = client.post(
+def test_monte_carlo_margins_are_calibrated_against_independent_runs() -> None:
+    q_by_band, coverage = mc_margins("launch_anomaly")
+    # Calibrated, not the old fixed 14 km, and measured on held-out pairs of runs
+    assert coverage is not None and coverage >= 95.0
+    assert all(q > BASE_MARGIN_KM for q in q_by_band)
+    sim = client.post(
         "/api/simulate", json={"scenario_id": "caribbean_breakup", "engine": "monte_carlo"}
-    ).json()["engine_metrics"]
+    ).json()
+    m = sim["engine_metrics"]
     assert m["engine_used"] == "monte_carlo"
-    assert m["conformal_coverage_pct"] is None
+    assert m["conformal_coverage_pct"] == coverage
+    u = m["effective_uncertainty_scale"]
+    for sl in sim["hazard_slices"]:
+        b = BAND_INDEX[sl["band_id"]]
+        assert math.isclose(sl["conformal_margin_km"], round(q_by_band[b] * u, 2), abs_tol=0.02)
+    # A reentry is not split laterally, so it claims no calibrated lateral margin
+    re = client.post("/api/simulate", json={"scenario_id": "iberian_reentry"}).json()["engine_metrics"]
+    assert re["conformal_coverage_pct"] is None
 
 
 # --- Surrogate everywhere (heading-invariant) and backend sensor fusion ---
@@ -570,7 +589,8 @@ def test_out_of_range_inputs_fall_back_to_monte_carlo(monkeypatch) -> None:
     m = res["engine_metrics"]
     assert m["engine_used"] == "monte_carlo"
     assert "training range" in m["engine_note"]
-    assert m["conformal_coverage_pct"] is None
+    # The Monte Carlo fallback reports its own calibrated coverage, not the surrogate's
+    assert m["conformal_coverage_pct"] == mc_margins("launch_anomaly")[1]
 
 
 def test_sensor_fusion_inverse_variance() -> None:
@@ -674,14 +694,22 @@ def test_reentry_window_widens_the_hazard_along_track_and_in_time() -> None:
     # +/-6 min at ~7.3 km/s is +/-2,600 km of track: the hazard has to cover most of it
     span_gain = (hi30 - lo30) - (hi0 - lo0)
     assert span_gain > 0.6 * 2.0 * far["reentry_window"]["along_track_km"]
-    # Wider window: bigger static closure, later last reopening, and still compliant
+    # Wider window: bigger static closure, later last reopening
     areas = [d["economics"]["static_area_km2"] for d in (seen, near, far)]
     assert areas[0] < areas[1] < areas[2]
     last = lambda d: max(b["reopen_min"] for b in d["band_reopen_schedule"])  # noqa: E731
     assert last(far) > last(seen)
+    seeds = {f.callsign: f for f in SCENARIOS["iberian_reentry"].flights}
     for d in (seen, near, far):
-        assert d["economics"]["risk_compliant"] is True
-        assert d["economics"]["volume_hours_saved_pct"] > 50.0
+        assert d["economics"]["volume_hours_saved_pct"] > 35.0
+        # The only flights left above target were already airborne when the plan was made
+        w = d["reentry_window"]
+        plan_lead = w["lead_min"] - w["half_width_min"]
+        for f in d["flights"]:
+            if f["max_risk_pc"] >= 1e-7:
+                assert seeds[f["callsign"]].start_min <= -plan_lead
+                assert "controller action" in f["reroute_note"]
+    assert far["economics"]["risk_compliant"] is True
 
 
 def test_reentry_fragments_wait_for_breakup_and_light_ones_burn_up() -> None:
@@ -707,3 +735,113 @@ def test_reentry_notam_states_the_window() -> None:
     ).json()
     assert "UNCONTROLLED REENTRY" in body["notam_text"]
     assert "BREAKUP WINDOW T+00 TO T+12M (+/-6 MIN, PREDICTED 30 MIN AHEAD)" in body["notam_text"]
+
+
+# --- Independent safety check, and what it made us fix ---
+
+import shapely  # noqa: E402
+
+from app.physics import _deterministic_seed  # noqa: E402
+
+
+def _contained_pct(plan_slices, origin, check_run) -> float:
+    """Share of the check run's fragment positions inside the plan slice for their slot."""
+    polys = {}
+    for sl in plan_slices:
+        a = np.asarray(sl.polygon_lonlat)
+        x, y = lonlat_to_local_km(a[:, 0], a[:, 1], *origin)
+        polys[(sl.time_min, sl.band_id)] = shapely.make_valid(Polygon(np.column_stack([x, y])))
+    total = inside = 0
+    for snap in check_run.snapshots:
+        if snap.time_s >= 3600:
+            continue
+        slot = int(snap.time_s // 120) * 2
+        for band in FL_BANDS:
+            m = (snap.alt_m >= band.lower_m) & (snap.alt_m < band.upper_m)
+            total += int(m.sum())
+            poly = polys.get((slot, band.band_id))
+            if poly is not None:
+                inside += int(shapely.contains_xy(poly, snap.x_km[m], snap.y_km[m]).sum())
+    return 100.0 * inside / total
+
+
+def test_slices_sweep_the_whole_slot_so_fast_debris_stays_inside() -> None:
+    scen = SCENARIOS["iberian_reentry"]
+    s = scen.summary
+    origin = (s.breakup_lat, s.breakup_lon)
+    plan = run_monte_carlo_dispersion(scen, scen.cached_wind, breakup_alt_km=78.0)
+    instants = run_monte_carlo_dispersion(scen, scen.cached_wind, breakup_alt_km=78.0, snapshot_interval_s=None)
+    seed = _deterministic_seed("iberian_reentry|test-check", 1.0, 0.0, 78.0, 1.0, 4800)
+    check = run_monte_carlo_dispersion(
+        scen, scen.cached_wind, breakup_alt_km=78.0, num_fragments=4800, seed_override=seed
+    )
+    swept, _, _ = build_4d_hazard_slices(plan)
+    instant, _, _ = build_4d_hazard_slices(instants)
+    # Reentry debris still moves fast in controlled airspace: a volume drawn around where
+    # it is at the start of its 2-minute slot misses ~15% of it; sweeping the slot does not
+    assert _contained_pct(instant, origin, check) < 90.0
+    assert _contained_pct(swept, origin, check) >= 95.0
+
+
+def test_safety_check_replays_three_plans_on_an_independent_run() -> None:
+    for body in (
+        {"scenario_id": "caribbean_breakup", "engine": "surrogate"},
+        {"scenario_id": "cape_canaveral_abort", "engine": "monte_carlo"},
+        {"scenario_id": "iberian_reentry", "reentry_lead_min": 15.0},
+    ):
+        c = client.post("/api/safety-check", json=body).json()
+        assert c["check_fragments"] == 2 * c["plan_fragments"]
+        plans = {p["plan"]: p for p in c["plans"]}
+        assert set(plans) == {"do_nothing", "static", "dynamic"}
+        # The hazard is real: on their filed routes some flights are over the target
+        assert plans["do_nothing"]["flights_over_target"] > 0
+        # The 4D plan holds on debris it never saw, and keeps more flights in the air
+        dyn = plans["dynamic"]
+        assert c["passed"] is True
+        assert dyn["flights_over_target"] == 0 and dyn["flights_within_separation"] == 0
+        assert dyn["max_pc"] < c["risk_threshold_pc"]
+        assert dyn["flights_flying"] > plans["static"]["flights_flying"]
+        assert c["contained_pct"] >= c["containment_target_pct"]
+
+
+def test_safety_check_catches_a_plan_built_without_a_margin(monkeypatch) -> None:
+    # Volumes with no margin at all fail on an independent run: the check is not a rubber stamp
+    real = main_module.build_4d_hazard_slices
+
+    def no_margin(phys, **kw):
+        kw["margin_km_by_band"] = [0.0] * len(FL_BANDS)
+        return real(phys, **kw)
+
+    monkeypatch.setattr(main_module, "build_4d_hazard_slices", no_margin)
+    c = client.post(
+        "/api/safety-check", json={"scenario_id": "cape_canaveral_abort", "engine": "monte_carlo"}
+    ).json()
+    assert c["passed"] is False
+    dyn = next(p for p in c["plans"] if p["plan"] == "dynamic")
+    assert dyn["flights_over_target"] > 0 and dyn["max_pc"] >= c["risk_threshold_pc"]
+
+
+def test_reentry_closes_the_static_footprint_by_band_and_time() -> None:
+    sim = client.post("/api/simulate", json={"scenario_id": "iberian_reentry"}).json()
+    for band in FL_BANDS:
+        times = sorted(sl["time_min"] for sl in sim["hazard_slices"] if sl["band_id"] == band.band_id)
+        assert times == list(range(times[0], times[-1] + 1, 2))  # one closed stretch per band
+    assert all(sl["polygon_lonlat"] == sim["static_closure_polygon"] for sl in sim["hazard_slices"])
+    # Upper bands clear first, and each band reopens before the hour is out
+    reopen = [b["reopen_min"] for b in sim["band_reopen_schedule"]]
+    assert reopen == sorted(reopen) and reopen[-1] < 60
+
+
+def test_flights_not_yet_departed_at_planning_time_can_be_held_on_the_ground() -> None:
+    # IBE3472 leaves Madrid 2 min before T+0, under the breakup. A forecast 15 min ahead is
+    # made 12 min before T+0, while it is still at the gate
+    sim = client.post("/api/simulate", json={"scenario_id": "iberian_reentry", "reentry_lead_min": 15.0}).json()
+    ibe = next(f for f in sim["flights"] if f["callsign"] == "IBE3472")
+    assert ibe["reroute_note"].startswith("Ground hold") and ibe["max_risk_pc"] < 1e-7
+
+
+def test_notam_reports_the_independent_check() -> None:
+    text = client.post("/api/notam", json={"scenario_id": "caribbean_breakup"}).json()["notam_text"]
+    assert "INDEPENDENT CHECK (4,800 FRAGMENTS, NEW RANDOM SEED): PASSED." in text
+    assert "0 AIRCRAFT WITHIN 5 NM / 1,000 FT OF DEBRIS" in text
+

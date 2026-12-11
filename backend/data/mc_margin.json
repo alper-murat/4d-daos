@@ -1,0 +1,21 @@
+{
+  "target_pct": 95.0,
+  "fragments": 2400,
+  "launch_anomaly": {
+    "q_by_band": [
+      40.03,
+      42.69,
+      45.49,
+      46.71
+    ],
+    "test_coverage_pct": 96.0,
+    "test_coverage_by_band_pct": [
+      96.0,
+      96.5,
+      96.4,
+      95.5
+    ],
+    "n_test_slices": 5589,
+    "pairs": 60
+  }
+}

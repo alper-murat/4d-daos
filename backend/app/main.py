@@ -14,8 +14,10 @@ from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from .airspace import (
-    BASE_MARGIN_KM,
+    STATIC_BUFFER_KM,
+    band_time_closures,
     build_4d_hazard_slices,
+    mc_margins,
     compute_band_reopen_schedule,
     risk_threshold_margin_multiplier,
 )
@@ -26,6 +28,7 @@ from .models import (
     GlobalPlanesResponse,
     NotamResponse,
     ReentryWindow,
+    SafetyCheck,
     ScenarioSummary,
     SimulationRequest,
     SimulationResponse,
@@ -34,6 +37,7 @@ from .models import (
     WindLayer,
 )
 from .notam import build_digital_notam
+from .safety import PlanContext, run_safety_check
 from .physics import ground_speed_ms, local_km_to_lonlat, run_monte_carlo_dispersion
 from .sensors import fuse_uncertainty
 from .scenarios import (
@@ -111,6 +115,11 @@ app.add_middleware(
 
 
 def _run_simulation(req: SimulationRequest) -> SimulationResponse:
+    return _plan(req)[0]
+
+
+def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
+    """Build the plan, and keep what it was built from for the independent check."""
     is_custom = (
         req.scenario_id == "custom_global"
         or (req.custom_breakup_lat is not None and req.custom_breakup_lon is not None)
@@ -188,7 +197,10 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
         if reason is not None:
             engine_note = f"Ran Monte Carlo: {reason}"
 
+    mc_frags = min(req.num_fragments, 1800) if is_custom else req.num_fragments
     if use_surrogate:
+        # The surrogate predicts its reference Monte Carlo's fragment counts
+        plan_fragments = surrogate_engine.reference_fragments
         (
             slices,
             static_poly,
@@ -222,7 +234,7 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
     else:
         # Thread CPU time: same clock as the surrogate and its baseline (app/ml_surrogate.py)
         t0 = time.thread_time()
-        mc_frags = min(req.num_fragments, 1800) if is_custom else req.num_fragments
+        plan_fragments = mc_frags
         phys = run_monte_carlo_dispersion(
             scenario=scenario,
             wind_profile=wind_profile,
@@ -233,23 +245,39 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
             num_fragments=mc_frags,
             release_window_min=reentry_window.half_width_min if reentry_window else 0.0,
         )
-        slices, static_poly, static_area_km2 = build_4d_hazard_slices(
-            phys,
-            uncertainty_scale=u_eff,
-            risk_threshold_pc=req.risk_threshold_pc,
-        )
+        if is_reentry:
+            # Too sparse to split laterally: close the static footprint by band and time
+            slot_slices, static_poly, static_area_km2 = build_4d_hazard_slices(
+                phys,
+                uncertainty_scale=u_eff,
+                risk_threshold_pc=req.risk_threshold_pc,
+            )
+            margin_km = round(STATIC_BUFFER_KM * u_eff, 2)
+            slices = band_time_closures(slot_slices, static_poly, static_area_km2, margin_km)
+            mc_coverage_pct = None
+        else:
+            # Margins calibrated against independent runs (scripts/calibrate_mc_margin.py)
+            margin_by_band, mc_coverage_pct = mc_margins(scenario.summary.event_type)
+            slices, static_poly, static_area_km2 = build_4d_hazard_slices(
+                phys,
+                uncertainty_scale=u_eff,
+                risk_threshold_pc=req.risk_threshold_pc,
+                margin_km_by_band=margin_by_band,
+            )
+            margin_km = round(
+                float(np.mean(margin_by_band))
+                * u_eff
+                * risk_threshold_margin_multiplier(req.risk_threshold_pc),
+                2,
+            )
         mc_ms = round((time.thread_time() - t0) * 1000.0, 1)
         particle_frames = phys.particle_frames
-        margin_km = round(
-            BASE_MARGIN_KM * u_eff * risk_threshold_margin_multiplier(req.risk_threshold_pc),
-            2,
-        )
         engine_metrics = EngineMetrics(
             engine_used="monte_carlo",
             compute_time_ms=mc_ms,
             monte_carlo_baseline_ms=mc_ms,
             speedup_factor=1.0,
-            conformal_coverage_pct=None,
+            conformal_coverage_pct=mc_coverage_pct,
             conformal_margin_km=margin_km,
             wind_source=wind_source,
             flight_source=flight_source,
@@ -273,10 +301,15 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
         static_area_km2=static_area_km2,
         flights_override=flights_override,
         risk_threshold_pc=req.risk_threshold_pc,
+        # A reentry forecast is made lead_min before the predicted reentry, which is
+        # half a window after T+0
+        plan_lead_min=(
+            reentry_window.lead_min - reentry_window.half_width_min if reentry_window else 0.0
+        ),
     )
     rocket_traj = build_rocket_trajectory(scenario, req.breakup_alt_km)
 
-    return SimulationResponse(
+    sim = SimulationResponse(
         scenario=scenario.summary,
         static_closure_polygon=static_poly,
         rocket_trajectory=rocket_traj,
@@ -289,6 +322,18 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
         wind_profile=wind_profile,
         reentry_window=reentry_window,
     )
+    ctx = PlanContext(
+        scenario=scenario,
+        wind_profile=wind_profile,
+        wind_speed_multiplier=req.wind_speed_multiplier,
+        wind_dir_offset_deg=req.wind_dir_offset_deg,
+        breakup_alt_km=req.breakup_alt_km,
+        uncertainty_scale=u_eff,
+        plan_fragments=plan_fragments,
+        release_window_min=reentry_window.half_width_min if reentry_window else 0.0,
+        risk_threshold_pc=req.risk_threshold_pc,
+    )
+    return sim, ctx
 
 
 @app.get("/api/health")
@@ -313,13 +358,23 @@ def simulate(req: SimulationRequest) -> SimulationResponse:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/safety-check", response_model=SafetyCheck)
+def safety_check(req: SimulationRequest) -> SafetyCheck:
+    """Replay the plan /api/simulate returns for this request against an independent run."""
+    try:
+        sim, ctx = _plan(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return run_safety_check(ctx, sim)
+
+
 @app.post("/api/notam", response_model=NotamResponse)
 def export_notam(req: SimulationRequest) -> NotamResponse:
     try:
-        sim = _run_simulation(req)
+        sim, ctx = _plan(req)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return build_digital_notam(sim)
+    return build_digital_notam(sim, run_safety_check(ctx, sim))
 
 
 @app.get("/api/live-wind/{scenario_id}")

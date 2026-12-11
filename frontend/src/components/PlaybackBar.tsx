@@ -25,7 +25,8 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
 }) => {
   const snappedMin = Math.max(0, Math.min(60, Math.floor(currentTimeMin / 2) * 2));
   const activeSlices = (sim?.hazard_slices ?? []).filter((s) => s.time_min === snappedMin);
-  const currentAreaKm2 = activeSlices.reduce((acc, s) => acc + s.area_km2, 0);
+  // Bands are stacked, so their areas don't add up: compare the widest one with the static closure
+  const currentAreaKm2 = activeSlices.reduce((acc, s) => Math.max(acc, s.area_km2), 0);
   const currentFrags =
     sim?.debris_frames.find((f) => f.time_min === snappedMin)?.points.length ?? 0;
 
@@ -125,8 +126,8 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
           fontSize: 10.5,
         }}
       >
-        <div>
-          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>Dynamic area</div>
+        <div title="Widest flight-level band closed at this moment. The static closure covers every band for the whole hour.">
+          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>Widest band now</div>
           <div className="mono" style={{ fontWeight: 600, color: "var(--text-primary)" }}>
             {Math.round(currentAreaKm2).toLocaleString()} km²
           </div>

@@ -185,7 +185,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 <span>
                   {metrics.engine_used === "surrogate"
                     ? `${metrics.speedup_factor}× faster · ${Math.round(metrics.conformal_coverage_pct ?? 0)}% coverage · ±${Math.round(metrics.conformal_margin_km)} km`
-                    : `${Math.round(metrics.compute_time_ms)} ms · ±${Math.round(metrics.conformal_margin_km)} km`}
+                    : `${Math.round(metrics.compute_time_ms)} ms${
+                        metrics.conformal_coverage_pct !== null
+                          ? ` · ${Math.round(metrics.conformal_coverage_pct)}% coverage`
+                          : ""
+                      } · ±${Math.round(metrics.conformal_margin_km)} km`}
                 </span>
               </div>
             )}
@@ -223,6 +227,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   </span>
                 </div>
               )}
+              <p className="note">
+                Reentry debris is too scattered to split sideways, so each flight-level band closes across the whole
+                footprint, only while debris passes through it.
+              </p>
             </section>
           )}
 

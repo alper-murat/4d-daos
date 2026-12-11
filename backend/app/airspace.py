@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
 import numpy as np
 from shapely.geometry import MultiPoint, Polygon
 from shapely.ops import unary_union
 
 from .models import BandReopenInfo, HazardSlice
-from .physics import PhysicsRunResult, local_km_to_lonlat
+from .physics import FRAME_INTERVAL_S, PhysicsRunResult, local_km_to_lonlat
 from .risk import slice_pc_per_minute
 
 
@@ -33,6 +37,83 @@ BAND_INDEX: dict[str, int] = {b.band_id: i for i, b in enumerate(FL_BANDS)}
 BASE_MARGIN_KM = 14.0
 STATIC_BUFFER_KM = 55.0
 VERTICAL_WINDOW_PAD_M = 650.0
+# A (slot, band) needs at least this many fragment positions to get a hazard volume
+MIN_SLOT_POINTS = 3
+# Monte Carlo margins per band, calibrated against independent runs
+# (scripts/calibrate_mc_margin.py)
+MC_MARGIN_PATH = Path(__file__).resolve().parent.parent / "data" / "mc_margin.json"
+
+
+@lru_cache(maxsize=1)
+def _mc_margin_table() -> dict:
+    try:
+        return json.loads(MC_MARGIN_PATH.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def mc_margins(event_type: str) -> tuple[list[float], float | None]:
+    """(margin per band in km at 1.0x uncertainty, held-out coverage %) for the Monte Carlo
+    engine. Falls back to BASE_MARGIN_KM, uncalibrated, if the calibration file is missing."""
+    entry = _mc_margin_table().get(event_type)
+    if not entry:
+        return [BASE_MARGIN_KM] * len(FL_BANDS), None
+    return [float(q) for q in entry["q_by_band"]], float(entry["test_coverage_pct"])
+
+
+@dataclass
+class SlotBandPoints:
+    """Where one band's hazardous debris is during one 2-minute slot."""
+
+    time_min: int
+    band_index: int
+    points_km: np.ndarray  # (n, 2) local East/North km, every sample in the slot
+    peak_count: int  # most fragments in the band at any one instant of the slot
+
+
+def swept_slot_points(physics_result: PhysicsRunResult) -> dict[tuple[int, int], SlotBandPoints]:
+    """Debris positions per (slot start minute, band index), swept over the whole slot.
+
+    A hazard slice at minute t is in force for [t, t + 2 min), so it has to contain the
+    debris at every instant of that slot, not just at t. Fast debris (an orbital reentry
+    still moves at hundreds of m/s in controlled airspace) otherwise leaves the volume
+    well before the next one starts. With the run's fine snapshots, each slot takes every
+    position from t to t + 2 min (the convex hull then covers the motion in between);
+    without them it falls back to the instant t.
+    """
+    slot_s = float(FRAME_INTERVAL_S)
+    snaps = physics_result.snapshots
+    out: dict[tuple[int, int], SlotBandPoints] = {}
+
+    for frame in physics_result.frames:
+        t0 = frame.time_min * 60.0
+        if snaps:
+            samples = [
+                (sn.x_km, sn.y_km, sn.alt_m)
+                for sn in snaps
+                if t0 - 1e-6 <= sn.time_s <= t0 + slot_s + 1e-6
+            ]
+        else:
+            h = frame.hazardous
+            samples = [(frame.x_km[h], frame.y_km[h], frame.alt_m[h])]
+
+        for b_idx, band in enumerate(FL_BANDS):
+            lo = max(1.0, band.lower_m - VERTICAL_WINDOW_PAD_M)
+            hi = band.upper_m + VERTICAL_WINDOW_PAD_M
+            chunks: list[np.ndarray] = []
+            peak = 0
+            for x_km, y_km, alt_m in samples:
+                m = (alt_m >= lo) & (alt_m <= hi)
+                n = int(np.count_nonzero(m))
+                if n:
+                    chunks.append(np.column_stack([x_km[m], y_km[m]]))
+                    peak = max(peak, n)
+            if not chunks:
+                continue
+            pts = np.vstack(chunks)
+            if len(pts) >= MIN_SLOT_POINTS:
+                out[(frame.time_min, b_idx)] = SlotBandPoints(frame.time_min, b_idx, pts, peak)
+    return out
 
 
 def band_for_flight_level(fl: int) -> FlightLevelBand:
@@ -79,60 +160,62 @@ def build_4d_hazard_slices(
     uncertainty_scale: float = 1.0,
     extra_margin_km: float = 0.0,
     risk_threshold_pc: float = 1e-7,
+    margin_km_by_band: list[float] | None = None,
 ) -> tuple[list[HazardSlice], list[list[float]], float]:
-    """Slice 3D particle frames into 4D (time, FL band) polygons plus conventional static closure."""
+    """Slice the debris into 4D (2-minute slot, FL band) polygons plus the static closure.
+
+    Each polygon is the convex hull of where the band's debris is over its whole slot,
+    plus the margin. Its fragment count is the most fragments in the band at any one
+    instant of the slot, so the density spreads them over the area they sweep, which is
+    the time-averaged density an aircraft crossing the polygon flies through.
+
+    margin_km_by_band (at 1.0x uncertainty) defaults to BASE_MARGIN_KM in every band: the
+    reference footprint the surrogate and the independent check are measured against.
+    A plan passes the calibrated margins from mc_margins().
+    """
     slices: list[HazardSlice] = []
-    all_active_km: list[np.ndarray] = []
+    hull_vertices: list[np.ndarray] = []
     risk_mult = risk_threshold_margin_multiplier(risk_threshold_pc)
-    buffer_km = BASE_MARGIN_KM * uncertainty_scale * risk_mult + extra_margin_km
+    base_by_band = margin_km_by_band or [BASE_MARGIN_KM] * len(FL_BANDS)
 
-    for frame in physics_result.frames:
-        for band in FL_BANDS:
-            mask = (
-                frame.hazardous
-                & (frame.alt_m >= max(1.0, band.lower_m - VERTICAL_WINDOW_PAD_M))
-                & (frame.alt_m <= band.upper_m + VERTICAL_WINDOW_PAD_M)
+    for (time_min, b_idx), slot in sorted(swept_slot_points(physics_result).items()):
+        band = FL_BANDS[b_idx]
+        buffer_km = base_by_band[b_idx] * uncertainty_scale * risk_mult + extra_margin_km
+        hull = MultiPoint(slot.points_km).convex_hull
+        if hull.geom_type == "Polygon":
+            hull_vertices.append(np.asarray(hull.exterior.coords))
+        else:
+            hull_vertices.append(np.asarray(hull.coords))
+
+        geom = hull.buffer(buffer_km, quad_segs=6)
+        area_km2 = float(geom.area)
+        lonlat_ring = polygon_local_km_to_lonlat(
+            geom, physics_result.origin_lat, physics_result.origin_lon
+        )
+        count = slot.peak_count
+        inside_pc, edge_pc = slice_pc_per_minute(count, area_km2, band.lower_m, band.upper_m)
+
+        slices.append(
+            HazardSlice(
+                time_min=time_min,
+                band_id=band.band_id,
+                band_label=band.band_label,
+                lower_fl=band.lower_fl,
+                upper_fl=band.upper_fl,
+                lower_m=band.lower_m,
+                upper_m=band.upper_m,
+                polygon_lonlat=lonlat_ring,
+                area_km2=round(area_km2, 1),
+                active_fragments=count,
+                peak_risk_pc=inside_pc,
+                boundary_risk_pc=edge_pc,
+                conformal_margin_km=round(buffer_km, 2),
             )
-            count = int(np.sum(mask))
-            if count < 3:
-                continue
+        )
 
-            pts_km = np.column_stack([frame.x_km[mask], frame.y_km[mask]])
-            all_active_km.append(pts_km)
-
-            geom = MultiPoint(pts_km).convex_hull.buffer(buffer_km, quad_segs=6)
-            area_km2 = float(geom.area)
-            lonlat_ring = polygon_local_km_to_lonlat(
-                geom, physics_result.origin_lat, physics_result.origin_lon
-            )
-
-            inside_pc, edge_pc = slice_pc_per_minute(count, area_km2, band.lower_m, band.upper_m)
-
-            slices.append(
-                HazardSlice(
-                    time_min=frame.time_min,
-                    band_id=band.band_id,
-                    band_label=band.band_label,
-                    lower_fl=band.lower_fl,
-                    upper_fl=band.upper_fl,
-                    lower_m=band.lower_m,
-                    upper_m=band.upper_m,
-                    polygon_lonlat=lonlat_ring,
-                    area_km2=round(area_km2, 1),
-                    active_fragments=count,
-                    peak_risk_pc=inside_pc,
-                    boundary_risk_pc=edge_pc,
-                    conformal_margin_km=round(buffer_km, 2),
-                )
-            )
-
-    if all_active_km:
-        stacked = np.vstack(all_active_km)
-        # Thin points for fast hull construction
-        if len(stacked) > 4000:
-            idx = np.linspace(0, len(stacked) - 1, 4000, dtype=np.int32)
-            stacked = stacked[idx]
-        static_geom = MultiPoint(stacked).convex_hull.buffer(
+    if hull_vertices:
+        # The hull of every slot's hull is the hull of all the debris positions
+        static_geom = MultiPoint(np.vstack(hull_vertices)).convex_hull.buffer(
             STATIC_BUFFER_KM * uncertainty_scale, quad_segs=8
         )
         static_area_km2 = round(float(static_geom.area), 1)
@@ -144,6 +227,57 @@ def build_4d_hazard_slices(
         static_poly_lonlat = []
 
     return slices, static_poly_lonlat, static_area_km2
+
+
+def band_time_closures(
+    slices: list[HazardSlice],
+    static_polygon_lonlat: list[list[float]],
+    static_area_km2: float,
+    static_margin_km: float,
+    pad_slots: int = 1,
+) -> list[HazardSlice]:
+    """Close each band over the whole static footprint while debris passes through it.
+
+    For an uncontrolled reentry the per-slot volumes are not reproducible: the breakup
+    window spreads a few fragments along thousands of km of track, and where they are in
+    a given slot moves by hundreds of km from one Monte Carlo run to the next (a margin
+    calibrated to cover that is ~750 km). The static footprint does hold them, so a
+    reentry keeps the lateral extent of the static closure and only splits it by flight
+    level and time: each band is closed from its first to its last active slot, one slot
+    earlier and later to cover the run-to-run spread in timing. Each slot's fragment count
+    is the band's peak, spread over the footprint.
+    """
+    if len(static_polygon_lonlat) < 3:
+        return []
+    out: list[HazardSlice] = []
+    for band in FL_BANDS:
+        band_slices = [sl for sl in slices if sl.band_id == band.band_id]
+        if not band_slices:
+            continue
+        first = max(0, min(sl.time_min for sl in band_slices) - 2 * pad_slots)
+        last = min(60, max(sl.time_min for sl in band_slices) + 2 * pad_slots)
+        peak = max(sl.active_fragments for sl in band_slices)
+        inside_pc, edge_pc = slice_pc_per_minute(peak, static_area_km2, band.lower_m, band.upper_m)
+        for t in range(first, last + 1, 2):
+            out.append(
+                HazardSlice(
+                    time_min=t,
+                    band_id=band.band_id,
+                    band_label=band.band_label,
+                    lower_fl=band.lower_fl,
+                    upper_fl=band.upper_fl,
+                    lower_m=band.lower_m,
+                    upper_m=band.upper_m,
+                    polygon_lonlat=static_polygon_lonlat,
+                    area_km2=static_area_km2,
+                    active_fragments=peak,
+                    peak_risk_pc=inside_pc,
+                    boundary_risk_pc=edge_pc,
+                    conformal_margin_km=round(static_margin_km, 2),
+                )
+            )
+    out.sort(key=lambda sl: (sl.time_min, BAND_INDEX[sl.band_id]))
+    return out
 
 
 def compute_band_reopen_schedule(slices: list[HazardSlice]) -> list[BandReopenInfo]:

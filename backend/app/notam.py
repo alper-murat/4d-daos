@@ -5,7 +5,8 @@ from datetime import datetime, timedelta, timezone
 from shapely.affinity import translate
 from shapely.geometry import Polygon, box
 
-from .models import NotamResponse, SimulationResponse
+from .models import NotamResponse, SafetyCheck, SimulationResponse
+from .safety import notam_lines
 
 
 _WORLD_LONLAT = box(-180.0, -90.0, 180.0, 90.0)
@@ -56,7 +57,7 @@ def _geojson_polygon(ring: list[list[float]]) -> dict:
     }
 
 
-def build_digital_notam(sim: SimulationResponse) -> NotamResponse:
+def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = None) -> NotamResponse:
     """Format ICAO/FAA-style Digital NOTAM advisory + AIXM-style GeoJSON FeatureCollection."""
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     end_dt = now + timedelta(minutes=60)
@@ -81,12 +82,20 @@ def build_digital_notam(sim: SimulationResponse) -> NotamResponse:
         if econ.risk_compliant
         else f"NOT MET FOR {econ.risk_violations} FLIGHT{'S' if econ.risk_violations != 1 else ''}"
     )
-    cov = sim.engine_metrics.conformal_coverage_pct
-    coverage = (
-        f"{cov:.1f}% HELD-OUT CALIBRATED COVERAGE"
-        if cov is not None
-        else "REFERENCE MONTE CARLO, NO SURROGATE ERROR"
-    )
+    m = sim.engine_metrics
+    if sim.reentry_window is not None:
+        buffer_line = (
+            f"   LATERAL EXTENT: WHOLE DEBRIS FOOTPRINT +/-{m.conformal_margin_km:.1f} KM, "
+            "EACH BAND CLOSED ONLY WHILE DEBRIS PASSES (REENTRY DEBRIS TOO SPARSE TO SPLIT LATERALLY)."
+        )
+    else:
+        engine = "SURROGATE" if m.engine_used == "surrogate" else "MONTE CARLO"
+        coverage = (
+            f"{m.conformal_coverage_pct:.1f}% HELD-OUT COVERAGE"
+            if m.conformal_coverage_pct is not None
+            else "UNCALIBRATED"
+        )
+        buffer_line = f"   CONFORMAL BUFFER: +/-{m.conformal_margin_km:.1f} KM ({engine}, {coverage})."
 
     position = _format_position(sim.scenario.breakup_lat, sim.scenario.breakup_lon)
     rw = sim.reentry_window
@@ -112,7 +121,8 @@ def build_digital_notam(sim: SimulationResponse) -> NotamResponse:
             *band_lines,
             f"   PEAK AIRCRAFT IMPACT RISK PC {sim.economics.max_aircraft_risk_pc:.2E} "
             f"(CRITERION: < {sim.engine_metrics.risk_threshold_pc:.2E}, KE > 15 J): {compliance}.",
-            f"   CONFORMAL BUFFER: +/-{sim.engine_metrics.conformal_margin_km:.1f} KM ({coverage}).",
+            buffer_line,
+            *(notam_lines(check) if check is not None else []),
             f"   ESTIMATED VOLUME-HOURS SAVED: {sim.economics.volume_hours_saved_pct:.1f}% "
             f"VS FULL-HEIGHT STATIC CLOSURE.",
             "   FINAL CLOSURE AND REOPENING DECISIONS REMAIN WITH THE ANSP / ATC.",

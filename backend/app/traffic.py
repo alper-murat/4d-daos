@@ -196,34 +196,39 @@ def _build_holding_path_4d(
     return pts
 
 
-def evaluate_traffic_and_economics(
-    scenario: ScenarioDefinition,
-    slices: list[HazardSlice],
-    static_polygon_lonlat: list[list[float]],
-    static_area_km2: float,
-    flights_override: list[FlightSeed] | None = None,
-    risk_threshold_pc: float = 1e-7,
-) -> tuple[list[FlightPathResult], EconomicsSummary]:
-    origin_lat = scenario.summary.breakup_lat
-    origin_lon = scenario.summary.breakup_lon
+class SliceRiskField:
+    """Impact rate along 4D flight paths from a set of hazard slices (model in risk.py).
 
-    static_poly = Polygon(static_polygon_lonlat) if len(static_polygon_lonlat) >= 3 else None
+    fragment_weight is how many real fragments each simulated one stands for: 1 for the
+    plan, less for a run with more fragments than the plan (the independent safety check).
+    """
 
-    # Index slices by (time_min, band_id) -> [(polygon in local km, slice, impact rate / min inside)]
-    slice_index: dict[tuple[int, str], list[tuple[Polygon, HazardSlice, float]]] = {}
-    for sl in slices:
-        if len(sl.polygon_lonlat) < 3:
-            continue
-        lons = np.array([p[0] for p in sl.polygon_lonlat], dtype=np.float64)
-        lats = np.array([p[1] for p in sl.polygon_lonlat], dtype=np.float64)
-        xk, yk = lonlat_to_local_km(lons, lats, origin_lat, origin_lon)
-        poly_km = Polygon(np.column_stack([xk, yk]))
-        if not poly_km.is_valid:
-            poly_km = poly_km.buffer(0)
-        rate_in = slice_impact_rate_per_min(sl.active_fragments, sl.area_km2, sl.lower_m, sl.upper_m)
-        slice_index.setdefault((sl.time_min, sl.band_id), []).append((poly_km, sl, rate_in))
+    def __init__(
+        self,
+        slices: list[HazardSlice],
+        origin_lat: float,
+        origin_lon: float,
+        fragment_weight: float = 1.0,
+    ) -> None:
+        self.origin_lat = origin_lat
+        self.origin_lon = origin_lon
+        # (time_min, band_id) -> [(polygon in local km, slice, impact rate / min inside)]
+        self.index: dict[tuple[int, str], list[tuple[Polygon, HazardSlice, float]]] = {}
+        for sl in slices:
+            if len(sl.polygon_lonlat) < 3:
+                continue
+            lons = np.array([p[0] for p in sl.polygon_lonlat], dtype=np.float64)
+            lats = np.array([p[1] for p in sl.polygon_lonlat], dtype=np.float64)
+            xk, yk = lonlat_to_local_km(lons, lats, origin_lat, origin_lon)
+            poly_km = Polygon(np.column_stack([xk, yk]))
+            if not poly_km.is_valid:
+                poly_km = poly_km.buffer(0)
+            rate_in = fragment_weight * slice_impact_rate_per_min(
+                sl.active_fragments, sl.area_km2, sl.lower_m, sl.upper_m
+            )
+            self.index.setdefault((sl.time_min, sl.band_id), []).append((poly_km, sl, rate_in))
 
-    def _analyze_path(path_4d: list[list[float]]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def analyze(self, path_4d: list[list[float]]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Per-point impact rate (1/min), minutes each point stands for, and inside-a-slice flag."""
         n = len(path_4d)
         rates = np.zeros(n)
@@ -238,7 +243,7 @@ def evaluate_traffic_and_economics(
             dts[-1] = dts[-2]
         else:
             dts[0] = 2.0
-        xk, yk = lonlat_to_local_km(arr[:, 0], arr[:, 1], origin_lat, origin_lon)
+        xk, yk = lonlat_to_local_km(arr[:, 0], arr[:, 1], self.origin_lat, self.origin_lon)
 
         groups: dict[tuple[int, str], list[int]] = {}
         for i in range(n):
@@ -248,7 +253,7 @@ def evaluate_traffic_and_economics(
             groups.setdefault((t_snap, band.band_id), []).append(i)
 
         for key, idxs in groups.items():
-            entries = slice_index.get(key)
+            entries = self.index.get(key)
             if not entries:
                 continue
             ia = np.asarray(idxs, dtype=np.int64)
@@ -258,6 +263,33 @@ def evaluate_traffic_and_economics(
                 inside[ia] |= d_km <= 0.0
                 rates[ia] += rate_at_distance(rate_in, d_km, sl.conformal_margin_km)
         return rates, dts, inside
+
+    def expected_impacts(self, path_4d: list[list[float]]) -> float:
+        rates, dts, _ = self.analyze(path_4d)
+        return float(np.sum(rates * dts))
+
+
+def evaluate_traffic_and_economics(
+    scenario: ScenarioDefinition,
+    slices: list[HazardSlice],
+    static_polygon_lonlat: list[list[float]],
+    static_area_km2: float,
+    flights_override: list[FlightSeed] | None = None,
+    risk_threshold_pc: float = 1e-7,
+    plan_lead_min: float = 0.0,
+) -> tuple[list[FlightPathResult], EconomicsSummary]:
+    """Route every flight around the 4D slices and score it against the static closure.
+
+    plan_lead_min is how long before T+0 the plan is made (a reentry forecast made ahead
+    of the window). Flights that have not departed by then can still be held on the ground.
+    """
+    origin_lat = scenario.summary.breakup_lat
+    origin_lon = scenario.summary.breakup_lon
+
+    static_poly = Polygon(static_polygon_lonlat) if len(static_polygon_lonlat) >= 3 else None
+
+    risk_field = SliceRiskField(slices, origin_lat, origin_lon)
+    _analyze_path = risk_field.analyze
 
     def _evaluate(path_4d: list[list[float]]) -> tuple[bool, float]:
         """(safe?, computed Pc). Safe = never enters a hazard slice and Pc < threshold."""
@@ -495,10 +527,10 @@ def evaluate_traffic_and_economics(
                         best_hold: tuple[float, float, float, list[list[float]]] | None = None
                         least_bad: tuple[float, float, float, list[list[float]]] | None = None
 
-                        # Not yet airborne at T+0: hold it on the ground (no fuel burn) before
-                        # considering airborne holds
+                        # Not yet airborne when the plan is made: hold it on the ground (no
+                        # fuel burn) before considering airborne holds
                         best_ground: tuple[float, float, list[list[float]]] | None = None
-                        if flight.start_min > 0.0:
+                        if flight.start_min > -plan_lead_min:
                             for ground_min in (6.0, 12.0, 20.0, 30.0, 45.0):
                                 cand_path, _ = _sample_route_4d(
                                     replace(flight, start_min=flight.start_min + ground_min),

@@ -197,6 +197,37 @@ class SimulationResponse(BaseModel):
     reentry_window: ReentryWindow | None = None
 
 
+class PlanSafety(BaseModel):
+    """One airspace plan replayed against the independent debris run."""
+
+    plan: Literal["do_nothing", "static", "dynamic"]
+    flights_flying: int  # flights in the air during the hour under this plan
+    max_pc: float  # highest per-flight impact probability, re-scored on the independent run
+    flights_over_target: int
+    expected_hits: float  # expected aircraft impacts, summed over all flights
+    flights_within_separation: int  # flights a hazardous fragment came within 5 NM / 1,000 ft of
+    closest_km: float | None  # closest hazardous fragment within 1,000 ft vertically, any flight
+
+
+class SafetyCheck(BaseModel):
+    """Independent check of a plan: a new, larger Monte Carlo run the plan never saw."""
+
+    plan_fragments: int
+    check_fragments: int
+    sample_interval_s: float
+    fragment_samples: int  # hazardous fragment positions in FL bands that were checked
+    contained_pct: float  # of those, inside the 4D volume in force for their slot and band
+    static_contained_pct: float  # inside the static closure
+    containment_target_pct: float
+    plans: list[PlanSafety]
+    worst_callsign: str | None
+    worst_planned_pc: float
+    worst_check_pc: float
+    risk_threshold_pc: float
+    passed: bool
+    compute_ms: float
+
+
 class NotamResponse(BaseModel):
     notam_text: str
     aixm_geojson: dict

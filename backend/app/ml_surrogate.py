@@ -313,6 +313,13 @@ class SurrogateEngine:
     def is_loaded(self) -> bool:
         return self.bundle is not None
 
+    @property
+    def reference_fragments(self) -> int:
+        """Fragments in the Monte Carlo runs the model was trained on (its counts are theirs)."""
+        if self.bundle is None:
+            return 2400
+        return int(self.bundle.get("mc_reference_fragments", 2400))
+
     def out_of_domain(
         self,
         summary: ScenarioSummary,

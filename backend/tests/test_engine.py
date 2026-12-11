@@ -218,3 +218,129 @@ def test_cape_canaveral_space_live_and_validation() -> None:
     assert vd["empirical_coverage_pct"] >= 94.0
     assert len(vd["band_quantiles_km"]) == 4
     assert len(vd["calibration_curve"]) >= 4
+
+
+# --- Regression tests: NOTAM text, antimeridian handling, stale live-traffic labels ---
+
+import httpx  # noqa: E402
+
+import app.main as main_module  # noqa: E402
+from app import global_traffic  # noqa: E402
+from app.global_traffic import GlobalTrafficCache, global_traffic_cache  # noqa: E402
+from app.physics import lonlat_to_local_km  # noqa: E402
+
+
+def _offline_planes_refresh(monkeypatch) -> None:
+    """Keep custom-pin tests off the network: use whatever snapshot is already held."""
+    monkeypatch.setattr(global_traffic_cache, "refresh_if_needed", lambda force_refresh=False: None)
+
+
+def _iter_lonlat(geometry: dict):
+    if geometry["type"] == "Polygon":
+        rings = geometry["coordinates"]
+    else:
+        rings = [ring for poly in geometry["coordinates"] for ring in poly]
+    for ring in rings:
+        assert ring[0] == ring[-1], "GeoJSON rings must be closed"
+        yield from ring
+
+
+def test_notam_southern_hemisphere_and_selected_criterion(monkeypatch) -> None:
+    _offline_planes_refresh(monkeypatch)
+    res = client.post(
+        "/api/notam",
+        json={
+            "scenario_id": "custom_global",
+            "custom_breakup_lat": -30.0,
+            "custom_breakup_lon": 150.0,
+            "risk_threshold_pc": 1e-8,
+        },
+    )
+    assert res.status_code == 200
+    text = res.json()["notam_text"]
+    assert "NEAR 30.00S 150.00E." in text
+    assert "CRITERION: < 1.00E-08" in text
+
+
+def test_notam_returns_400_on_value_error(monkeypatch) -> None:
+    def _boom(_req):
+        raise ValueError("bad scenario")
+
+    monkeypatch.setattr(main_module, "_run_simulation", _boom)
+    res = client.post("/api/notam", json={"scenario_id": "caribbean_breakup"})
+    assert res.status_code == 400
+    assert res.json()["detail"] == "bad scenario"
+
+
+def test_lonlat_to_local_km_wraps_across_antimeridian() -> None:
+    x_km, y_km = lonlat_to_local_km(-179.5, 10.0, 10.0, 179.5)
+    # 1 degree east at 10N is ~109.5 km, not 359 degrees west
+    assert 100.0 < x_km < 120.0
+    assert abs(y_km) < 1e-9
+
+
+def test_antimeridian_pin_geojson_is_valid(monkeypatch) -> None:
+    _offline_planes_refresh(monkeypatch)
+    res = client.post(
+        "/api/notam",
+        json={"scenario_id": "custom_global", "custom_breakup_lat": 10.0, "custom_breakup_lon": 179.5},
+    )
+    assert res.status_code == 200
+    features = res.json()["aixm_geojson"]["features"]
+    assert features
+    for feat in features:
+        for lon, lat in _iter_lonlat(feat["geometry"]):
+            assert -180.0 <= lon <= 180.0
+            assert -90.0 <= lat <= 90.0
+    # Hazard volumes straddle the dateline here, so at least one must be split
+    assert any(f["geometry"]["type"] == "MultiPolygon" for f in features)
+
+
+def test_live_flights_across_antimeridian_stay_beside_the_pin(monkeypatch) -> None:
+    _offline_planes_refresh(monkeypatch)
+    # Westbound traffic just east of the dateline, i.e. at negative longitudes
+    planes = [
+        [f"TST{i:03d}", "Testland", -179.9 + 0.08 * i, 9.6 + 0.1 * i, 11000.0, 240.0, 270.0]
+        for i in range(10)
+    ]
+    monkeypatch.setattr(global_traffic_cache, "_planes", planes)
+    monkeypatch.setattr(global_traffic_cache, "_source", "opensky-global-cached")
+
+    from app.models import SimulationRequest
+
+    sim = main_module._run_simulation(
+        SimulationRequest(
+            scenario_id="custom_global",
+            custom_breakup_lat=10.0,
+            custom_breakup_lon=179.5,
+            engine="monte_carlo",
+        )
+    )
+    assert sim.engine_metrics.flight_source == "opensky-global-cached"
+    test_flights = [f for f in sim.flights if f.callsign.startswith("TST")]
+    assert test_flights
+    for f in test_flights:
+        for lon, _lat, _alt, _t in f.original_path_4d + f.daos_path_4d:
+            # Paths must be continuous with the hazard slices around lon 179.5
+            assert abs(lon - 179.5) < 30.0
+
+
+def test_failed_refresh_stops_reporting_live(monkeypatch) -> None:
+    class _OfflineClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            raise httpx.ConnectError("offline")
+
+        def __exit__(self, *exc) -> bool:
+            return False
+
+    cache = GlobalTrafficCache()
+    cache._planes = [["TST001", "Testland", 10.0, 50.0, 11000.0, 240.0, 90.0]]
+    cache._source = "opensky-global-live"
+    monkeypatch.setattr(global_traffic.httpx, "Client", _OfflineClient)
+
+    cache.refresh_if_needed(force_refresh=True)
+    assert cache._source == "opensky-global-cached"
+    assert cache.get_global_planes(limit=100)["source"] == "opensky-global-cached"

@@ -307,7 +307,8 @@ def evaluate_traffic_and_economics(
         else:
             t_c_start = min(orig_path[idx][3] for idx, _ in conflicts)
             t_c_end = max(orig_path[idx][3] for idx, _ in conflicts)
-            eastbound = flight.dest_lon >= flight.orig_lon
+            # Shortest signed longitude delta, so dateline crossings keep the right RVSM parity
+            eastbound = ((flight.dest_lon - flight.orig_lon + 180.0) % 360.0 - 180.0) >= 0.0
             rvsm_levels = (
                 [310, 330, 350, 370, 390, 410, 430]
                 if eastbound

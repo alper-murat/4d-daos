@@ -160,8 +160,10 @@ class GlobalTrafficCache:
         except Exception:
             pass
 
+        # Refresh failed (offline, timeout, OpenSky quota/429): whatever snapshot we
+        # still hold was not refreshed, so it must no longer be reported as live.
         self._last_fetch_mono = now_mono
-        if self._planes and self._source != "opensky-global-live":
+        if self._planes:
             self._source = "opensky-global-cached"
 
     def get_global_planes(self, limit: int = 3500, force_refresh: bool = False) -> dict:

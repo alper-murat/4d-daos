@@ -108,7 +108,11 @@ def lonlat_to_local_km(
     cos_lat = math.cos(math.radians(origin_lat))
     km_per_deg_lat = (math.pi / 180.0) * (EARTH_RADIUS_M / 1000.0)
     km_per_deg_lon = km_per_deg_lat * cos_lat
-    x_km = (lon - origin_lon) * km_per_deg_lon
+    # Shortest signed longitude difference, so points across the antimeridian
+    # (e.g. -179.5 seen from an origin at 179.5) land 1 deg east, not 359 deg west.
+    # local_km_to_lonlat then returns longitudes continuous around the origin.
+    d_lon = (lon - origin_lon + 180.0) % 360.0 - 180.0
+    x_km = d_lon * km_per_deg_lon
     y_km = (lat - origin_lat) * km_per_deg_lat
     return x_km, y_km
 

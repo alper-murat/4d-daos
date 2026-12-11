@@ -231,7 +231,10 @@ def simulate(req: SimulationRequest) -> SimulationResponse:
 
 @app.post("/api/notam", response_model=NotamResponse)
 def export_notam(req: SimulationRequest) -> NotamResponse:
-    sim = _run_simulation(req)
+    try:
+        sim = _run_simulation(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return build_digital_notam(sim)
 
 

@@ -2,7 +2,58 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from shapely.affinity import translate
+from shapely.geometry import Polygon, box
+
 from .models import NotamResponse, SimulationResponse
+
+
+_WORLD_LONLAT = box(-180.0, -90.0, 180.0, 90.0)
+
+
+def _wrap_lon180(lon: float) -> float:
+    return ((lon + 180.0) % 360.0) - 180.0
+
+
+def _format_position(lat: float, lon: float) -> str:
+    lon_w = _wrap_lon180(lon)
+    return (
+        f"{abs(lat):.2f}{'S' if lat < 0 else 'N'} "
+        f"{abs(lon_w):.2f}{'W' if lon_w < 0 else 'E'}"
+    )
+
+
+def _ring_to_lists(coords) -> list[list[float]]:
+    return [[round(float(x), 4), round(float(y), 4)] for x, y in coords]
+
+
+def _geojson_polygon(ring: list[list[float]]) -> dict:
+    """RFC 7946 geometry for a [lon, lat] ring kept continuous around its origin.
+
+    Rings near the antimeridian can carry longitudes beyond +/-180. GeoJSON needs
+    them in [-180, 180], split into a MultiPolygon where the ring crosses the line.
+    """
+    lons = [p[0] for p in ring]
+    if min(lons) >= -180.0 and max(lons) <= 180.0:
+        return {"type": "Polygon", "coordinates": [ring]}
+
+    poly = Polygon(ring)
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    parts: list[Polygon] = []
+    for shift in (-360.0, 0.0, 360.0):
+        clipped = translate(poly, xoff=shift).intersection(_WORLD_LONLAT)
+        if clipped.is_empty:
+            continue
+        geoms = getattr(clipped, "geoms", [clipped])
+        parts.extend(g for g in geoms if isinstance(g, Polygon) and not g.is_empty)
+
+    if len(parts) == 1:
+        return {"type": "Polygon", "coordinates": [_ring_to_lists(parts[0].exterior.coords)]}
+    return {
+        "type": "MultiPolygon",
+        "coordinates": [[_ring_to_lists(p.exterior.coords)] for p in parts],
+    }
 
 
 def build_digital_notam(sim: SimulationResponse) -> NotamResponse:
@@ -29,12 +80,12 @@ def build_digital_notam(sim: SimulationResponse) -> NotamResponse:
             f"A) {sim.scenario.fir_codes}",
             f"B) {t_start}  C) {t_end} EST",
             "D) TIME-PHASED 4D DYNAMIC DEBRIS RESPONSE AREA (SHADOW-MODE ADVISORY)",
-            f"E) SPACE LAUNCH/REENTRY BREAKUP EVENT NEAR {sim.scenario.breakup_lat:.2f}N "
-            f"{abs(sim.scenario.breakup_lon):.2f}{'W' if sim.scenario.breakup_lon < 0 else 'E'}.",
+            "E) SPACE LAUNCH/REENTRY BREAKUP EVENT NEAR "
+            f"{_format_position(sim.scenario.breakup_lat, sim.scenario.breakup_lon)}.",
             "   4D-DAOS LAYERED AIRSPACE RELEASE SCHEDULE (TOP-DOWN REOPENING):",
             *band_lines,
             f"   SAFETY THRESHOLD: AIRCRAFT IMPACT RISK PC < {sim.economics.max_aircraft_risk_pc:.2e} "
-            f"(CRITERION: < 1.00E-07, KE > 15 J).",
+            f"(CRITERION: < {sim.engine_metrics.risk_threshold_pc:.2E}, KE > 15 J).",
             f"   CONFORMAL BUFFER: +/-{sim.engine_metrics.conformal_margin_km:.1f} KM "
             f"({sim.engine_metrics.conformal_coverage_pct:.1f}% CALIBRATED COVERAGE).",
             f"   ESTIMATED 4D VOLUME-HOURS SAVED: {sim.economics.volume_hours_saved_pct:.1f}% "
@@ -58,10 +109,7 @@ def build_digital_notam(sim: SimulationResponse) -> NotamResponse:
                     "valid_to_min": 60,
                     "area_km2": sim.economics.static_area_km2,
                 },
-                "geometry": {
-                    "type": "Polygon",
-                    "coordinates": [sim.static_closure_polygon],
-                },
+                "geometry": _geojson_polygon(sim.static_closure_polygon),
             }
         )
 
@@ -86,10 +134,7 @@ def build_digital_notam(sim: SimulationResponse) -> NotamResponse:
                     "peak_risk_pc": sl.peak_risk_pc,
                     "conformal_margin_km": sl.conformal_margin_km,
                 },
-                "geometry": {
-                    "type": "Polygon",
-                    "coordinates": [sl.polygon_lonlat],
-                },
+                "geometry": _geojson_polygon(sl.polygon_lonlat),
             }
         )
 

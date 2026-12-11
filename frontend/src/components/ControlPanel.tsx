@@ -186,7 +186,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     </button>
                   </div>
                   <div className="mono" style={{ fontWeight: 600, color: "var(--text-primary)" }}>
-                    {sim.engine_metrics.conformal_coverage_pct}% (±{sim.engine_metrics.conformal_margin_km}km)
+                    {sim.engine_metrics.conformal_coverage_pct !== null
+                      ? `${sim.engine_metrics.conformal_coverage_pct}% held-out`
+                      : "Reference MC"}{" "}
+                    (±{sim.engine_metrics.conformal_margin_km}km)
                   </div>
                 </div>
               </div>

@@ -63,8 +63,12 @@ def test_surrogate_loaded_and_fast() -> None:
     assert resp.status_code == 200
     data = resp.json()
     assert data["engine_metrics"]["engine_used"] == "surrogate"
-    assert data["engine_metrics"]["speedup_factor"] > 10.0
-    assert data["engine_metrics"]["conformal_coverage_pct"] >= 94.0
+    m = data["engine_metrics"]
+    # Both sides measured on this machine: whole surrogate step vs startup Monte Carlo baseline
+    assert m["monte_carlo_baseline_ms"] == round(surrogate_engine.mc_baseline_ms, 1) > 0.0
+    assert m["speedup_factor"] == round(m["monte_carlo_baseline_ms"] / max(0.5, m["compute_time_ms"]), 1)
+    assert m["speedup_factor"] > 2.0
+    assert m["conformal_coverage_pct"] >= 94.0
 
 
 def test_both_scenarios_and_economics_guarantees() -> None:
@@ -89,6 +93,8 @@ def test_both_scenarios_and_economics_guarantees() -> None:
             assert econ["fuel_saved_kg"] > 0.0
             assert econ["co2_saved_kg"] > 0.0
             assert econ["max_aircraft_risk_pc"] < 1e-7
+            assert econ["risk_compliant"] is True
+            assert econ["risk_violations"] == 0
 
 
 def test_uncertainty_monotonic_safety_expansion() -> None:
@@ -168,8 +174,14 @@ def test_global_planes_and_custom_pin_simulation() -> None:
     assert body["scenario"]["scenario_id"] == "custom_global"
     assert len(body["hazard_slices"]) >= 5
     assert len(body["rocket_trajectory"]) >= 10
-    assert body["economics"]["total_flights"] >= 8
-    assert body["economics"]["max_aircraft_risk_pc"] < 1e-7
+    econ = body["economics"]
+    assert econ["total_flights"] >= 8
+    # Live traffic can include aircraft that no 4D option protects; those must be reported
+    thr = body["engine_metrics"]["risk_threshold_pc"]
+    flagged = [f for f in body["flights"] if f["max_risk_pc"] >= thr]
+    assert econ["risk_violations"] == len(flagged)
+    assert econ["risk_compliant"] is (len(flagged) == 0)
+    assert econ["max_aircraft_risk_pc"] == max(f["max_risk_pc"] for f in body["flights"])
 
 
 def test_rerouted_flight_4d_paths_valid_and_smooth() -> None:
@@ -217,7 +229,15 @@ def test_cape_canaveral_space_live_and_validation() -> None:
     assert vd["is_loaded"] is True
     assert vd["empirical_coverage_pct"] >= 94.0
     assert len(vd["band_quantiles_km"]) == 4
-    assert len(vd["calibration_curve"]) >= 4
+    curve = vd["calibration_curve"]
+    # Every point measured on held-out runs at training time (none synthesized)
+    assert [pt["nominal_pct"] for pt in curve] == [80.0, 85.0, 90.0, 95.0, 99.0]
+    assert curve == surrogate_engine.bundle["calibration_curve"]
+    assert next(pt for pt in curve if pt["nominal_pct"] == 95.0)["empirical_pct"] == vd["empirical_coverage_pct"]
+    empirical = [pt["empirical_pct"] for pt in curve]
+    assert empirical == sorted(empirical)
+    assert vd["n_test_slices"] > 1000
+    assert vd["mc_baseline_ms"] == round(surrogate_engine.mc_baseline_ms, 1)
 
 
 # --- Regression tests: NOTAM text, antimeridian handling, stale live-traffic labels ---
@@ -344,3 +364,85 @@ def test_failed_refresh_stops_reporting_live(monkeypatch) -> None:
     cache.refresh_if_needed(force_refresh=True)
     assert cache._source == "opensky-global-cached"
     assert cache.get_global_planes(limit=100)["source"] == "opensky-global-cached"
+
+
+# --- Regression tests: risk, coverage and margins are computed, not capped or hardcoded ---
+
+from app.models import HazardSlice  # noqa: E402
+from app.risk import ALPHA_MISCOVERAGE, pc_from_expected_impacts, slice_impact_rate_per_min  # noqa: E402
+from app.scenarios import FlightSeed  # noqa: E402
+from app.traffic import evaluate_traffic_and_economics  # noqa: E402
+
+
+def test_slice_risk_comes_from_fragment_density() -> None:
+    data = client.post(
+        "/api/simulate", json={"scenario_id": "iberian_reentry", "engine": "monte_carlo"}
+    ).json()
+    values = set()
+    for sl in data["hazard_slices"]:
+        rate = slice_impact_rate_per_min(sl["active_fragments"], sl["area_km2"], sl["lower_m"], sl["upper_m"])
+        assert sl["peak_risk_pc"] == float(f"{pc_from_expected_impacts(rate):.2e}")
+        assert sl["boundary_risk_pc"] == float(f"{pc_from_expected_impacts(ALPHA_MISCOVERAGE * rate):.2e}")
+        values.add(sl["peak_risk_pc"])
+    assert len(values) > 10  # varies with density, no clamped constant
+
+
+def test_unprotectable_flight_is_reported_above_target() -> None:
+    """A flight boxed in by debris in every band, all hour, must show its real Pc and fail."""
+    scenario = SCENARIOS["caribbean_breakup"]
+    lat0 = scenario.summary.breakup_lat
+    lon0 = scenario.summary.breakup_lon
+    box = [
+        [lon0 - 6.0, lat0 - 6.0], [lon0 + 6.0, lat0 - 6.0],
+        [lon0 + 6.0, lat0 + 6.0], [lon0 - 6.0, lat0 + 6.0], [lon0 - 6.0, lat0 - 6.0],
+    ]
+    from app.airspace import FL_BANDS
+
+    slices = [
+        HazardSlice(
+            time_min=t, band_id=b.band_id, band_label=b.band_label,
+            lower_fl=b.lower_fl, upper_fl=b.upper_fl, lower_m=b.lower_m, upper_m=b.upper_m,
+            polygon_lonlat=box, area_km2=1.6e6, active_fragments=2000,
+            peak_risk_pc=0.0, conformal_margin_km=40.0,
+        )
+        for t in range(0, 62, 2)
+        for b in FL_BANDS
+    ]
+    flight = FlightSeed(
+        callsign="BOXED1", airline="Test", aircraft_type="A320", origin="AAA", destination="BBB",
+        orig_lat=lat0, orig_lon=lon0 - 2.0, dest_lat=lat0, dest_lon=lon0 + 2.0,
+        cruise_fl=340, start_min=-5.0, speed_km_min=14.0, is_widebody=False,
+    )
+    results, econ = evaluate_traffic_and_economics(
+        scenario=scenario, slices=slices, static_polygon_lonlat=box, static_area_km2=1.6e6,
+        flights_override=[flight], risk_threshold_pc=1e-7,
+    )
+    assert len(results) == 1
+    f = results[0]
+    assert f.max_risk_pc >= 1e-7
+    assert "tactical ATC action required" in f.reroute_note
+    assert econ.risk_compliant is False
+    assert econ.risk_violations == 1
+    assert econ.max_aircraft_risk_pc == f.max_risk_pc
+
+
+def test_conformal_margin_never_below_calibrated() -> None:
+    def margin(pc: float) -> dict:
+        return client.post(
+            "/api/simulate",
+            json={"scenario_id": "caribbean_breakup", "engine": "surrogate", "risk_threshold_pc": pc},
+        ).json()["engine_metrics"]
+
+    relaxed, nominal, strict = margin(1e-6), margin(1e-7), margin(1e-8)
+    # A looser target must not shrink the margin below q-hat (coverage would no longer hold)
+    assert relaxed["conformal_margin_km"] == nominal["conformal_margin_km"]
+    assert strict["conformal_margin_km"] > nominal["conformal_margin_km"]
+    assert relaxed["conformal_coverage_pct"] == nominal["conformal_coverage_pct"]
+
+
+def test_monte_carlo_engine_claims_no_conformal_coverage() -> None:
+    m = client.post(
+        "/api/simulate", json={"scenario_id": "caribbean_breakup", "engine": "monte_carlo"}
+    ).json()["engine_metrics"]
+    assert m["engine_used"] == "monte_carlo"
+    assert m["conformal_coverage_pct"] is None

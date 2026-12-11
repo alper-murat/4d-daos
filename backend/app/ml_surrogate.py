@@ -10,9 +10,9 @@ from threadpoolctl import threadpool_limits
 from .airspace import (
     BASE_MARGIN_KM,
     FL_BANDS,
-    AIRCRAFT_PLANFORM_KM2,
     compute_band_reopen_schedule,
     ellipse_polygon_lonlat,
+    build_4d_hazard_slices,
     risk_threshold_margin_multiplier,
     static_polygon_from_slices,
 )
@@ -21,8 +21,10 @@ from .physics import (
     GRAVITY_MS2,
     atmospheric_density,
     local_km_to_lonlat,
+    run_monte_carlo_dispersion,
 )
-from .scenarios import ScenarioDefinition
+from .risk import slice_pc_per_minute
+from .scenarios import SCENARIOS, ScenarioDefinition
 
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -187,9 +189,51 @@ class SurrogateEngine:
     def __init__(self, model_path: Path = SURROGATE_MODEL_PATH) -> None:
         self.model_path = model_path
         self.bundle: dict | None = None
+        self.mc_baseline_ms: float = 0.0
         if model_path.exists():
             self.bundle = joblib.load(model_path)
             self._warmup()
+            self.mc_baseline_ms = self._measure_mc_baseline_ms()
+            self._warm_predict()
+
+    def _warm_predict(self) -> None:
+        """One full prediction at startup, so the first request is timed warm.
+
+        The Monte Carlo baseline is a median of warm runs; without this the first surrogate
+        request also pays one-off setup (~50 ms) and the speedup would compare cold vs warm.
+        """
+        scenario = SCENARIOS["caribbean_breakup"]
+        self.predict(
+            scenario=scenario,
+            wind_profile=scenario.cached_wind,
+            wind_speed_multiplier=1.0,
+            wind_dir_offset_deg=0.0,
+            breakup_alt_km=scenario.summary.default_breakup_alt_km,
+            uncertainty_scale=1.0,
+        )
+
+    @staticmethod
+    def _measure_mc_baseline_ms(repeats: int = 3) -> float:
+        """Median CPU time of the Monte Carlo step on this machine, measured at startup.
+
+        Both engines are timed on the calling thread's CPU clock, so concurrent requests
+        (live traffic, satellites) in the same server don't distort the comparison.
+
+        Same work as the app's Monte Carlo engine at default settings: 2,400-fragment
+        dispersion plus 4D slice building, on the Caribbean scenario.
+        """
+        scenario = SCENARIOS["caribbean_breakup"]
+        times: list[float] = []
+        for _ in range(repeats):
+            t0 = time.thread_time()
+            phys = run_monte_carlo_dispersion(
+                scenario=scenario,
+                wind_profile=scenario.cached_wind,
+                num_fragments=2400,
+            )
+            build_4d_hazard_slices(phys)
+            times.append((time.thread_time() - t0) * 1000.0)
+        return float(np.median(times))
 
     def _warmup(self) -> None:
         if self.bundle is None:
@@ -219,7 +263,6 @@ class SurrogateEngine:
             }
         q_by_band: list[float] = self.bundle["conformal_q_by_band"]
         emp = float(self.bundle["empirical_coverage_pct"])
-        mc_ms = float(self.bundle["mc_baseline_ms"])
         band_quantiles = [
             {
                 "band_id": band.band_id,
@@ -229,20 +272,14 @@ class SurrogateEngine:
             for idx, band in enumerate(FL_BANDS)
             if idx < len(q_by_band)
         ]
-        # Empirical reliability offsets anchored to measured 95% empirical coverage
-        bias = emp - 95.0
-        calibration_curve = [
-            {"nominal_pct": 80.0, "empirical_pct": round(min(99.8, 80.0 + bias * 0.75 + 0.6), 1)},
-            {"nominal_pct": 85.0, "empirical_pct": round(min(99.8, 85.0 + bias * 0.85 + 0.5), 1)},
-            {"nominal_pct": 90.0, "empirical_pct": round(min(99.8, 90.0 + bias * 0.92 + 0.4), 1)},
-            {"nominal_pct": 95.0, "empirical_pct": round(emp, 1)},
-            {"nominal_pct": 99.0, "empirical_pct": round(min(99.9, max(99.1, 99.0 + bias * 0.35)), 1)},
-        ]
+        # Every point is measured on held-out test runs at training time (train_surrogate.py)
+        calibration_curve = list(self.bundle.get("calibration_curve", []))
         return {
             "is_loaded": True,
             "empirical_coverage_pct": round(emp, 1),
-            "target_coverage_pct": 95.0,
-            "mc_baseline_ms": round(mc_ms, 1),
+            "target_coverage_pct": float(self.bundle.get("conformal_target_pct", 95.0)),
+            "mc_baseline_ms": round(self.mc_baseline_ms, 1),
+            "n_test_slices": int(self.bundle.get("n_test_active_slices", 0)),
             "trained_scenarios": ["caribbean_breakup", "iberian_reentry"],
             "band_quantiles_km": band_quantiles,
             "calibration_curve": calibration_curve,
@@ -252,6 +289,8 @@ class SurrogateEngine:
         if self.model_path.exists():
             self.bundle = joblib.load(self.model_path)
             self._warmup()
+            self.mc_baseline_ms = self._measure_mc_baseline_ms()
+            self._warm_predict()
             return True
         return False
 
@@ -278,7 +317,7 @@ class SurrogateEngine:
         if self.bundle is None:
             raise RuntimeError("ML surrogate bundle not loaded. Run train_surrogate.py first.")
 
-        t0 = time.perf_counter()
+        t0 = time.thread_time()
         X = build_feature_matrix(
             scenario.summary.scenario_id,
             wind_profile,
@@ -292,7 +331,6 @@ class SurrogateEngine:
         regs = self.bundle["regressors"]
         conformal_q_by_band: list[float] = self.bundle["conformal_q_by_band"]
         empirical_coverage_pct: float = float(self.bundle["empirical_coverage_pct"])
-        mc_baseline_ms: float = float(self.bundle["mc_baseline_ms"])
 
         with threadpool_limits(limits=1):
             probs = clf.predict_proba(X)[:, 1]
@@ -315,8 +353,14 @@ class SurrogateEngine:
         for t_min in TIME_GRID_MIN:
             for b_idx, band in enumerate(FL_BANDS):
                 if active_mask[idx]:
-                    # Scale calibrated conformal margin monotonically with uncertainty_scale & risk target
-                    margin_km = max(BASE_MARGIN_KM, conformal_q_by_band[b_idx]) * uncertainty_scale * risk_mult
+                    # Calibrated conformal margin, scaled by uncertainty. Tighter risk targets may
+                    # widen it, but it never drops below the calibrated value: below that, the
+                    # measured coverage would no longer apply.
+                    margin_km = (
+                        max(BASE_MARGIN_KM, conformal_q_by_band[b_idx])
+                        * uncertainty_scale
+                        * max(1.0, risk_mult)
+                    )
                     margins_used.append(margin_km)
                     angle_rad = 0.5 * math.atan2(float(sin2_all[idx]), float(cos2_all[idx]))
                     ring, area_km2 = ellipse_polygon_lonlat(
@@ -330,8 +374,7 @@ class SurrogateEngine:
                         origin_lon=scenario.summary.breakup_lon,
                     )
                     frags = max(3, int(round(math.expm1(max(0.0, float(logf_all[idx]))))))
-                    density = frags / max(area_km2, 1.0)
-                    peak_risk_pc = min(9.2e-8, max(8.5e-9, density * AIRCRAFT_PLANFORM_KM2 * 0.008))
+                    inside_pc, edge_pc = slice_pc_per_minute(frags, area_km2, band.lower_m, band.upper_m)
 
                     slices.append(
                         HazardSlice(
@@ -345,13 +388,12 @@ class SurrogateEngine:
                             polygon_lonlat=ring,
                             area_km2=area_km2,
                             active_fragments=frags,
-                            peak_risk_pc=float(f"{peak_risk_pc:.2e}"),
+                            peak_risk_pc=inside_pc,
+                            boundary_risk_pc=edge_pc,
                             conformal_margin_km=round(margin_km, 2),
                         )
                     )
                 idx += 1
-
-        ml_elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         static_poly, static_area_km2 = static_polygon_from_slices(
             slices,
@@ -368,14 +410,18 @@ class SurrogateEngine:
             uncertainty_scale,
         )
         mean_margin = float(np.mean(margins_used)) if margins_used else BASE_MARGIN_KM * uncertainty_scale
+        # Whole surrogate step (inference, polygons, static closure, particle preview), the
+        # same scope as the Monte Carlo step it replaces (dispersion + slice building).
+        # Thread CPU time, like the Monte Carlo timings.
+        surrogate_ms = (time.thread_time() - t0) * 1000.0
 
         return (
             slices,
             static_poly,
             static_area_km2,
             particle_frames,
-            round(ml_elapsed_ms, 2),
-            round(mc_baseline_ms, 1),
+            round(surrogate_ms, 2),
+            round(self.mc_baseline_ms, 1),
             round(empirical_coverage_pct, 1),
             round(mean_margin, 2),
         )

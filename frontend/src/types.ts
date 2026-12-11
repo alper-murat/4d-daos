@@ -41,7 +41,10 @@ export interface HazardSlice {
   polygon_lonlat: number[][];
   area_km2: number;
   active_fragments: number;
+  /** Pc for one minute flown inside the slice */
   peak_risk_pc: number;
+  /** Pc for one minute flown at the slice's polygon edge */
+  boundary_risk_pc: number;
   conformal_margin_km: number;
 }
 
@@ -102,6 +105,9 @@ export interface EconomicsSummary {
   co2_saved_kg: number;
   total_economic_savings_usd: number;
   max_aircraft_risk_pc: number;
+  /** Flights whose computed 4D-DAOS path Pc is at or above the threshold */
+  risk_violations: number;
+  risk_compliant: boolean;
 }
 
 export interface EngineMetrics {
@@ -109,7 +115,8 @@ export interface EngineMetrics {
   compute_time_ms: number;
   monte_carlo_baseline_ms: number;
   speedup_factor: number;
-  conformal_coverage_pct: number;
+  /** Held-out coverage; null for the reference Monte Carlo engine */
+  conformal_coverage_pct: number | null;
   conformal_margin_km: number;
   wind_source: string;
   flight_source: string;
@@ -209,6 +216,8 @@ export interface SurrogateValidationResponse {
   trained_scenarios: string[];
   band_quantiles_km: BandQuantileMetric[];
   calibration_curve: CalibrationCurvePoint[];
+  /** Active slices in the held-out test runs that coverage was measured on */
+  n_test_slices: number;
 }
 
 export interface ConjunctionAlert {

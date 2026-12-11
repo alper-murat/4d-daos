@@ -21,6 +21,11 @@ from app.physics import run_monte_carlo_dispersion
 from app.scenarios import SCENARIOS
 
 
+# Train against the same Monte Carlo the app runs (2400 fragments), so the surrogate's
+# coverage is measured relative to the reference it is compared with in the UI.
+MC_REFERENCE_FRAGMENTS = 2400
+
+
 def _extract_ellipse_target(pts_km: np.ndarray) -> tuple[float, float, float, float, float, float]:
     cx, cy = np.mean(pts_km, axis=0)
     centered = pts_km - np.array([cx, cy])
@@ -83,7 +88,7 @@ def main() -> None:
     rng = np.random.default_rng(2026)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    runs_per_scenario = 120
+    runs_per_scenario = 140
     scenario_ids = ["caribbean_breakup", "iberian_reentry"]
 
     X_rows: list[list[float]] = []
@@ -120,7 +125,7 @@ def main() -> None:
                 wind_dir_offset_deg=w_dir,
                 breakup_alt_km=alt_km,
                 uncertainty_scale=u_scale,
-                num_fragments=1100,
+                num_fragments=MC_REFERENCE_FRAGMENTS,
                 seed_override=int(rng.integers(1, 2**30)),
             )
             mc_times_ms.append((time.perf_counter() - t_start) * 1000.0)
@@ -181,14 +186,19 @@ def main() -> None:
     y_act = np.asarray(y_active, dtype=np.int32)
     run_arr = np.asarray(run_ids, dtype=np.int32)
 
-    # Group split: 80% train runs, 20% held-out calibration runs
+    # Group split by run (no leakage between splits):
+    #   70% train the models, 15% calibrate the conformal margins,
+    #   15% held-out test runs that are only used to *measure* coverage.
     all_runs = np.arange(run_counter)
     rng.shuffle(all_runs)
-    split_idx = int(0.8 * run_counter)
-    train_runs = set(all_runs[:split_idx].tolist())
+    n_train = int(0.70 * run_counter)
+    n_cal = int(0.15 * run_counter)
+    train_runs = set(all_runs[:n_train].tolist())
+    cal_runs = set(all_runs[n_train : n_train + n_cal].tolist())
 
     train_mask = np.array([r in train_runs for r in run_arr], dtype=bool)
-    cal_mask = ~train_mask
+    cal_mask = np.array([r in cal_runs for r in run_arr], dtype=bool)
+    test_mask = ~(train_mask | cal_mask)
 
     print("Training HistGradientBoostingClassifier & Regressors...")
     clf = HistGradientBoostingClassifier(
@@ -215,93 +225,106 @@ def main() -> None:
         reg.fit(X[pos_train], arr[pos_train])
         regs[name] = reg
 
-    # Split Conformal Calibration on held-out calibration runs
-    print("Calibrating split conformal safety margins on held-out runs...")
-    cal_indices = np.where(cal_mask)[0]
-    X_cal = X[cal_indices]
+    def _score_rows(mask: np.ndarray) -> list[tuple[int, bool, float]]:
+        """For every truly-active row: (band, detected?, margin needed / uncertainty_scale)."""
+        idx = np.where(mask & (y_act == 1))[0]
+        Xs = X[idx]
+        probs = clf.predict_proba(Xs)[:, 1]
+        p_cx = regs["cx"].predict(Xs)
+        p_cy = regs["cy"].predict(Xs)
+        p_rx = np.maximum(3.0, regs["rx"].predict(Xs))
+        p_ry = np.maximum(2.5, regs["ry"].predict(Xs))
+        p_c2 = regs["cos2t"].predict(Xs)
+        p_s2 = regs["sin2t"].predict(Xs)
+        rows: list[tuple[int, bool, float]] = []
+        for k, gi in enumerate(idx):
+            pts_km, true_buf = cal_geoms[int(gi)]
+            u_scale = float(X[gi, 6])
+            ang = 0.5 * math.atan2(float(p_s2[k]), float(p_c2[k]))
+            m_req = _min_margin_for_containment(
+                pts_km, true_buf,
+                float(p_cx[k]), float(p_cy[k]), float(p_rx[k]), float(p_ry[k]), ang,
+            )
+            # Runtime margin is max(BASE, q) * uncertainty_scale, so score in those units
+            rows.append((int(X[gi, 2]), bool(probs[k] >= 0.25), m_req / max(0.8, u_scale)))
+        return rows
 
+    print("Scoring calibration and held-out test runs...")
     t_inf0 = time.perf_counter()
-    cal_probs = clf.predict_proba(X_cal)[:, 1]
-    p_cx = regs["cx"].predict(X_cal)
-    p_cy = regs["cy"].predict(X_cal)
-    p_rx = np.maximum(3.0, regs["rx"].predict(X_cal))
-    p_ry = np.maximum(2.5, regs["ry"].predict(X_cal))
-    p_c2 = regs["cos2t"].predict(X_cal)
-    p_s2 = regs["sin2t"].predict(X_cal)
-    cal_inf_ms = ((time.perf_counter() - t_inf0) * 1000.0) / max(1, (run_counter - split_idx))
+    cal_rows = _score_rows(cal_mask)
+    test_rows = _score_rows(test_mask)
+    cal_inf_ms = ((time.perf_counter() - t_inf0) * 1000.0) / max(1, run_counter - n_train)
 
-    normalized_margins_by_band: list[list[float]] = [[] for _ in FL_BANDS]
-    active_recall_hits = 0
-    active_recall_total = 0
+    def _conformal_q(alpha: float) -> list[float]:
+        """Split-conformal quantile per band: the ceil((n+1)(1-alpha))-th smallest score.
 
-    for local_i, global_i in enumerate(cal_indices):
-        if y_act[global_i] != 1:
-            continue
-        active_recall_total += 1
-        if cal_probs[local_i] >= 0.25:
-            active_recall_hits += 1
-        pts_km, true_buf = cal_geoms[int(global_i)]
-        u_scale = float(X[global_i, 6])
-        b_idx = int(X[global_i, 2])
-        ang = 0.5 * math.atan2(float(p_s2[local_i]), float(p_c2[local_i]))
-        m_req = _min_margin_for_containment(
-            pts_km,
-            true_buf,
-            float(p_cx[local_i]),
-            float(p_cy[local_i]),
-            float(p_rx[local_i]),
-            float(p_ry[local_i]),
-            ang,
+        Missed detections count as an infinite score, so the margin also has to cover
+        the classifier's misses where it can (and coverage below reports them honestly).
+        """
+        qs: list[float] = []
+        for b_idx in range(len(FL_BANDS)):
+            scores = sorted(s if det else math.inf for b, det, s in cal_rows if b == b_idx)
+            if not scores:
+                qs.append(BASE_MARGIN_KM + 4.0)
+                continue
+            k = math.ceil((len(scores) + 1) * (1.0 - alpha))
+            q = scores[min(k, len(scores)) - 1]
+            if not math.isfinite(q):  # too many misses to cover at this level: largest finite score
+                finite = [s for s in scores if math.isfinite(s)]
+                q = finite[-1] if finite else BASE_MARGIN_KM + 4.0
+            qs.append(max(BASE_MARGIN_KM + 2.0, float(q)))
+        return qs
+
+    def _test_coverage(q_by_band: list[float]) -> float:
+        """Fraction of truly-active held-out slices that are detected AND contained."""
+        hits = sum(
+            1 for b, det, s in test_rows if det and s <= max(BASE_MARGIN_KM, q_by_band[b])
         )
-        normalized_margins_by_band[b_idx].append(m_req / max(0.8, u_scale))
+        return 100.0 * hits / max(1, len(test_rows))
 
-    conformal_q_by_band: list[float] = []
-    covered = 0
-    total_cal_active = 0
-    for b_idx in range(len(FL_BANDS)):
-        vals = normalized_margins_by_band[b_idx]
-        if vals:
-            q = float(np.quantile(vals, 0.96))
-            q = max(BASE_MARGIN_KM + 2.0, min(56.0, q))
-            conformal_q_by_band.append(round(q, 2))
-            for v in vals:
-                total_cal_active += 1
-                if v <= q:
-                    covered += 1
-        else:
-            conformal_q_by_band.append(round(BASE_MARGIN_KM + 4.0, 2))
+    print("Calibrating split conformal margins and measuring held-out coverage...")
+    TARGET = 0.95
+    conformal_q_by_band = [round(q, 2) for q in _conformal_q(1.0 - TARGET)]
+    empirical_coverage_pct = round(_test_coverage(conformal_q_by_band), 1)
+    calibration_curve = [
+        {"nominal_pct": round(100.0 * lvl, 1), "empirical_pct": round(_test_coverage(_conformal_q(1.0 - lvl)), 1)}
+        for lvl in (0.80, 0.85, 0.90, 0.95, 0.99)
+    ]
 
-    # Combined empirical coverage (detector recall * geometric containment)
-    geom_cov = covered / max(1, total_cal_active)
-    det_cov = active_recall_hits / max(1, active_recall_total)
-    empirical_coverage_pct = round(100.0 * geom_cov * det_cov, 1)
-
-    # Measure full 2400-fragment MC baseline runtime
+    # Training-machine reference only; the app re-measures Monte Carlo on its own machine
     t_mc = time.perf_counter()
     _ = run_monte_carlo_dispersion(
         SCENARIOS["caribbean_breakup"],
         SCENARIOS["caribbean_breakup"].cached_wind,
-        num_fragments=2400,
+        num_fragments=MC_REFERENCE_FRAGMENTS,
     )
-    mc_baseline_ms = round((time.perf_counter() - t_mc) * 1000.0, 1)
+    mc_baseline_ms_training = round((time.perf_counter() - t_mc) * 1000.0, 1)
 
     bundle = {
         "classifier": clf,
         "regressors": regs,
+        "conformal_target_pct": round(100.0 * TARGET, 1),
         "conformal_q_by_band": conformal_q_by_band,
         "empirical_coverage_pct": empirical_coverage_pct,
-        "mc_baseline_ms": mc_baseline_ms,
+        "calibration_curve": calibration_curve,
+        "mc_reference_fragments": MC_REFERENCE_FRAGMENTS,
+        "mc_baseline_ms_training": mc_baseline_ms_training,
         "cal_inference_ms": round(cal_inf_ms, 2),
-        "n_train_runs": split_idx,
-        "n_cal_runs": run_counter - split_idx,
+        "n_train_runs": n_train,
+        "n_cal_runs": n_cal,
+        "n_test_runs": run_counter - n_train - n_cal,
+        "n_test_active_slices": len(test_rows),
     }
     joblib.dump(bundle, SURROGATE_MODEL_PATH, compress=3)
 
+    det_rate = 100.0 * sum(1 for _, det, _ in test_rows if det) / max(1, len(test_rows))
     print(f"Saved surrogate model -> {SURROGATE_MODEL_PATH}")
-    print(f"Conformal margins (km @ 1.0x uncertainty) by FL band: {conformal_q_by_band}")
-    print(f"Calibration slice recall: {det_cov*100:.1f}% | Geometric coverage: {geom_cov*100:.1f}% | Combined: {empirical_coverage_pct:.1f}%")
-    print(f"Mean inference time: {cal_inf_ms:.2f} ms vs 2400-frag MC baseline: {mc_baseline_ms:.1f} ms")
-
+    print(f"Conformal margins (km @ 1.0x uncertainty, {TARGET:.0%} target) by FL band: {conformal_q_by_band}")
+    print(f"Held-out test: {len(test_rows)} active slices | detection {det_rate:.1f}% | coverage {empirical_coverage_pct:.1f}%")
+    print("Calibration curve (nominal -> empirical on test runs):")
+    for pt in calibration_curve:
+        print(f"  {pt['nominal_pct']:5.1f}% -> {pt['empirical_pct']:5.1f}%")
+    print(f"MC reference ({MC_REFERENCE_FRAGMENTS} fragments) on this machine: {mc_baseline_ms_training:.1f} ms")
 
 if __name__ == "__main__":
     main()

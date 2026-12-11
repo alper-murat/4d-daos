@@ -75,6 +75,19 @@ def build_digital_notam(sim: SimulationResponse) -> NotamResponse:
                 f"(T+{b.reopen_min:02d}M, PEAK {b.peak_area_km2:,.0f} KM2)"
             )
 
+    econ = sim.economics
+    compliance = (
+        "COMPLIANT"
+        if econ.risk_compliant
+        else f"NOT MET FOR {econ.risk_violations} FLIGHT{'S' if econ.risk_violations != 1 else ''}"
+    )
+    cov = sim.engine_metrics.conformal_coverage_pct
+    coverage = (
+        f"{cov:.1f}% HELD-OUT CALIBRATED COVERAGE"
+        if cov is not None
+        else "REFERENCE MONTE CARLO, NO SURROGATE ERROR"
+    )
+
     notam_text = "\n".join(
         [
             f"A) {sim.scenario.fir_codes}",
@@ -84,10 +97,9 @@ def build_digital_notam(sim: SimulationResponse) -> NotamResponse:
             f"{_format_position(sim.scenario.breakup_lat, sim.scenario.breakup_lon)}.",
             "   4D-DAOS LAYERED AIRSPACE RELEASE SCHEDULE (TOP-DOWN REOPENING):",
             *band_lines,
-            f"   SAFETY THRESHOLD: AIRCRAFT IMPACT RISK PC < {sim.economics.max_aircraft_risk_pc:.2e} "
-            f"(CRITERION: < {sim.engine_metrics.risk_threshold_pc:.2E}, KE > 15 J).",
-            f"   CONFORMAL BUFFER: +/-{sim.engine_metrics.conformal_margin_km:.1f} KM "
-            f"({sim.engine_metrics.conformal_coverage_pct:.1f}% CALIBRATED COVERAGE).",
+            f"   PEAK AIRCRAFT IMPACT RISK PC {sim.economics.max_aircraft_risk_pc:.2E} "
+            f"(CRITERION: < {sim.engine_metrics.risk_threshold_pc:.2E}, KE > 15 J): {compliance}.",
+            f"   CONFORMAL BUFFER: +/-{sim.engine_metrics.conformal_margin_km:.1f} KM ({coverage}).",
             f"   ESTIMATED 4D VOLUME-HOURS SAVED: {sim.economics.volume_hours_saved_pct:.1f}% "
             f"VS MONOLITHIC STATIC CLOSURE.",
             "   AUTHORITY NOTICE: FINAL CLOSURE & REOPENING AUTHORITY REMAINS WITH DESIGNATED ANSP / ATC.",

@@ -39,7 +39,9 @@ class HazardSlice(BaseModel):
     polygon_lonlat: list[list[float]]
     area_km2: float
     active_fragments: int
+    # Pc for one minute flown inside the slice, and at its polygon edge (see app/risk.py)
     peak_risk_pc: float
+    boundary_risk_pc: float = 0.0
     conformal_margin_km: float
 
 
@@ -100,6 +102,9 @@ class EconomicsSummary(BaseModel):
     co2_saved_kg: float
     total_economic_savings_usd: float
     max_aircraft_risk_pc: float
+    # Flights whose computed 4D-DAOS path Pc is at or above the selected threshold
+    risk_violations: int = 0
+    risk_compliant: bool = True
 
 
 class EngineMetrics(BaseModel):
@@ -107,7 +112,9 @@ class EngineMetrics(BaseModel):
     compute_time_ms: float
     monte_carlo_baseline_ms: float
     speedup_factor: float
-    conformal_coverage_pct: float
+    # Held-out coverage of the conformal margin; None for the reference Monte Carlo engine,
+    # which has no surrogate error to cover
+    conformal_coverage_pct: float | None
     conformal_margin_km: float
     wind_source: str
     flight_source: str = "cached-adsb-corridor"
@@ -204,3 +211,5 @@ class SurrogateValidationResponse(BaseModel):
     trained_scenarios: list[str]
     band_quantiles_km: list[BandQuantileMetric]
     calibration_curve: list[CalibrationCurvePoint]
+    # Active 4D slices in the held-out test runs that coverage was measured on
+    n_test_slices: int = 0

@@ -149,12 +149,14 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
           <span>Impact &amp; Dispatch</span>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <button
-              className="badge badge-green"
+              className={`badge ${!econ || econ.risk_compliant ? "badge-green" : "badge-red"}`}
               style={{ cursor: "pointer" }}
               onClick={onOpenValidation}
-              title="Open Split Conformal AI Validation Proof"
+              title="Computed aircraft Pc vs target · open validation details"
             >
-              SAFE &lt; 10⁻{riskCapExp} · AI PROOF
+              {!econ || econ.risk_compliant
+                ? <>Pc &lt; 10⁻{riskCapExp} MET</>
+                : <>{econ.risk_violations} ABOVE 10⁻{riskCapExp}</>}
             </button>
             <button className="rail-collapse-btn" onClick={onCollapse} title="Hide Right Panel">
               <PanelRightClose size={12} />
@@ -295,7 +297,16 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
           >
             <span style={{ color: "var(--text-muted)" }}>
               Pc {selectedFlight.unmitigated_risk_pc.toExponential(1)} →{" "}
-              <strong style={{ color: "var(--text-primary)" }}>{selectedFlight.max_risk_pc.toExponential(1)}</strong>
+              <strong
+                style={{
+                  color:
+                    sim && selectedFlight.max_risk_pc >= sim.engine_metrics.risk_threshold_pc
+                      ? "#f87171"
+                      : "var(--text-primary)",
+                }}
+              >
+                {selectedFlight.max_risk_pc.toExponential(1)}
+              </strong>
             </span>
             <span style={{ color: "var(--text-primary)", fontWeight: 600 }}>
               +{selectedFlight.delay_saved_min}m · ${selectedFlight.cost_saved_usd.toLocaleString()}

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 import io
 import struct
 import time
 import zlib
+import anyio
 import httpx
 import numpy as np
 from PIL import Image
@@ -45,10 +47,21 @@ from .space_catalog import space_catalog_cache
 from .traffic import evaluate_traffic_and_economics
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    # Sync endpoints run on worker threads, and the first surrogate call on a fresh worker
+    # pays one-off setup. Warm one here; the first request reuses the idle warm thread, so
+    # its timing (and the speedup shown on page load) is steady-state like the MC baseline.
+    if surrogate_engine.is_loaded:
+        await anyio.to_thread.run_sync(surrogate_engine._warm_predict)
+    yield
+
+
 app = FastAPI(
     title="4D-DAOS API",
     description="4D Dynamic Airspace Optimization System for rocket anomalies & uncontrolled reentries",
     version="1.0.0",
+    lifespan=_lifespan,
 )
 
 app.add_middleware(
@@ -148,7 +161,8 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
             risk_threshold_pc=req.risk_threshold_pc,
         )
     else:
-        t0 = time.perf_counter()
+        # Thread CPU time: same clock as the surrogate and its baseline (app/ml_surrogate.py)
+        t0 = time.thread_time()
         mc_frags = min(req.num_fragments, 1800) if is_custom else req.num_fragments
         phys = run_monte_carlo_dispersion(
             scenario=scenario,
@@ -164,7 +178,7 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
             uncertainty_scale=req.uncertainty_scale,
             risk_threshold_pc=req.risk_threshold_pc,
         )
-        mc_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        mc_ms = round((time.thread_time() - t0) * 1000.0, 1)
         particle_frames = phys.particle_frames
         margin_km = round(
             BASE_MARGIN_KM * req.uncertainty_scale * risk_threshold_margin_multiplier(req.risk_threshold_pc),
@@ -175,7 +189,7 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
             compute_time_ms=mc_ms,
             monte_carlo_baseline_ms=mc_ms,
             speedup_factor=1.0,
-            conformal_coverage_pct=99.0,
+            conformal_coverage_pct=None,
             conformal_margin_km=margin_km,
             wind_source=wind_source,
             flight_source=flight_source,

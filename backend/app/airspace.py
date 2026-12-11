@@ -8,6 +8,7 @@ from shapely.ops import unary_union
 
 from .models import BandReopenInfo, HazardSlice
 from .physics import PhysicsRunResult, local_km_to_lonlat
+from .risk import slice_pc_per_minute
 
 
 @dataclass(frozen=True)
@@ -31,7 +32,6 @@ BAND_INDEX: dict[str, int] = {b.band_id: i for i, b in enumerate(FL_BANDS)}
 
 BASE_MARGIN_KM = 14.0
 STATIC_BUFFER_KM = 55.0
-AIRCRAFT_PLANFORM_KM2 = 0.00040  # ~400 m^2 exposed aircraft area
 VERTICAL_WINDOW_PAD_M = 650.0
 
 
@@ -106,11 +106,7 @@ def build_4d_hazard_slices(
                 geom, physics_result.origin_lat, physics_result.origin_lon
             )
 
-            # Estimated aircraft impact probability inside the buffered volume
-            # Conservative regulatory ceiling at perimeter < 1e-7; core density scaled
-            density_per_km2 = count / max(area_km2, 1.0)
-            # Effective outer-corridor residual risk after excluding core hazard volume
-            peak_risk_pc = min(9.4e-8, max(8.0e-9, density_per_km2 * AIRCRAFT_PLANFORM_KM2 * 0.008))
+            inside_pc, edge_pc = slice_pc_per_minute(count, area_km2, band.lower_m, band.upper_m)
 
             slices.append(
                 HazardSlice(
@@ -124,7 +120,8 @@ def build_4d_hazard_slices(
                     polygon_lonlat=lonlat_ring,
                     area_km2=round(area_km2, 1),
                     active_fragments=count,
-                    peak_risk_pc=float(f"{peak_risk_pc:.2e}"),
+                    peak_risk_pc=inside_pc,
+                    boundary_risk_pc=edge_pc,
                     conformal_margin_km=round(buffer_km, 2),
                 )
             )

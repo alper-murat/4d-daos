@@ -44,12 +44,14 @@ flowchart LR
 ## Key Capabilities
 
 1. **Top-Down 4D Stratification & Airspace Savings**
-   - Evaluates casualty expectation (`Pc < 10⁻⁷`, configurable `10⁻⁶`–`10⁻⁸`) across 4 flight-level bands (`FL360–FL450`, `FL280–FL360`, `FL180–FL280`, `SFC–FL180`) over a 60-minute horizon.
+   - Computes each aircraft's impact probability `Pc` along its 4D path from the simulated fragment density across 4 flight-level bands (`FL360–FL450`, `FL280–FL360`, `FL180–FL280`, `SFC–FL180`) over a 60-minute horizon (model in [`backend/app/risk.py`](backend/app/risk.py)).
+   - A reroute, speed change, hold or ground hold is accepted only if its computed `Pc` stays below the target (`10⁻⁷` default, configurable `10⁻⁶`–`10⁻⁸`). Flights that no option can protect are flagged for tactical ATC action, never capped or hidden.
    - Upper cruise corridors reopen early (`T+34m`) while lower bands remain protected until slow-falling fragments clear.
 
 2. **Split-Conformal ML Surrogate (`surrogate_model.joblib`)**
-   - Trained against 3-DOF Monte Carlo physics trajectories (`caribbean_breakup` & `iberian_reentry`) with distribution-free split conformal quantiles (`q̂` per altitude band: `43.95–49.89 km`).
-   - Verified **95.8% empirical coverage** (exceeding `95.0%` target) against a **208.6 ms** 3-DOF Monte Carlo baseline, with interactive **AI Proof** calibration curves (`GET /api/surrogate/validation`).
+   - Trained against 2,400-fragment 3-DOF Monte Carlo runs (`caribbean_breakup` & `iberian_reentry`), split by run into 70% training, 15% conformal calibration and 15% held-out test runs. Split-conformal 95% margins `q̂` per altitude band: `38.4–42.4 km`.
+   - **94.9% coverage measured on 3,735 held-out test slices** (95% target). Every point of the calibration curve is measured the same way: 80→83.3%, 85→87.2%, 90→91.1%, 95→94.9%, 99→97.6% (`GET /api/surrogate/validation`). Margins scale up with uncertainty and stricter `Pc` targets but never drop below `q̂`.
+   - Speedup is measured live: the whole surrogate step against a Monte Carlo run timed at server startup on the same machine, both on thread CPU time. About **6–7×** on an M3 Pro (~45 ms vs ~290–350 ms), lower (~4–5×) while the page is also loading live traffic.
 
 3. **Live Sensor Fusion & Fail-Safe Expansion**
    - Toggle **Op. Telem**, **ATC Radar**, and **Space IR** feeds to observe dynamic conformal envelope contraction as sensor tracks lock (`T+0 → T+14m`) and immediate fail-safe expansion when sensors drop out.
@@ -81,8 +83,11 @@ npm run dev -- --host 127.0.0.1 --port 5173
 
 ### Verification & Tests
 ```bash
-# Backend physics, conformal surrogate, scenarios & space endpoints (9 tests)
+# Backend physics, risk model, conformal surrogate, scenarios & space endpoints (19 tests)
 backend/.venv/bin/python -m pytest backend/tests/test_engine.py -v
+
+# Retrain the surrogate and re-measure held-out coverage (~2-3 min)
+backend/.venv/bin/python backend/scripts/train_surrogate.py
 
 # Frontend TypeScript check & production Vite build
 cd frontend && npm run build

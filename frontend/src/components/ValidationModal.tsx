@@ -89,13 +89,16 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
               <div className="telemetry-cell">
                 <div className="telemetry-cell-label">Speedup vs MC</div>
                 <div className="telemetry-cell-val mono">
-                  {sim ? `${sim.engine_metrics.speedup_factor}×` : "15×+"}
+                  {sim ? `${sim.engine_metrics.speedup_factor}×` : "--"}
                 </div>
               </div>
               <div className="telemetry-cell">
                 <div className="telemetry-cell-label">Live Max Pc</div>
-                <div className="telemetry-cell-val mono" style={{ color: "#86efac" }}>
-                  {sim ? sim.economics.max_aircraft_risk_pc.toExponential(1) : "< 1e-7"}
+                <div
+                  className="telemetry-cell-val mono"
+                  style={{ color: !sim || sim.economics.risk_compliant ? "#86efac" : "#f87171" }}
+                >
+                  {sim ? sim.economics.max_aircraft_risk_pc.toExponential(1) : "--"}
                 </div>
               </div>
             </div>
@@ -112,7 +115,9 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
               >
                 <div className="section-title" style={{ marginBottom: 6 }}>
                   <span>Conformal Reliability Curve</span>
-                  <span className="mono">N=2,400 MC</span>
+                  <span className="mono">
+                    held-out N={validation.n_test_slices.toLocaleString()}
+                  </span>
                 </div>
                 <svg width="100%" viewBox={`0 0 ${chartW} ${chartH}`} style={{ display: "block" }}>
                   {[80, 90, 95, 100].map((v) => (
@@ -215,7 +220,7 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
                   })}
                 </div>
                 <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 8 }}>
-                  Distribution-free split conformal residuals guarantee outer envelope safety bounds scale monotonically with wind uncertainty and target Pc.
+                  q̂ is the split-conformal 95% margin from calibration runs; coverage is measured on separate held-out runs. Margins scale up with wind uncertainty and stricter Pc targets, never below q̂.
                 </div>
               </div>
             </div>

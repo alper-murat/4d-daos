@@ -1,12 +1,21 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
+
 import numpy as np
+import shapely
 from shapely.geometry import Point, Polygon
 
 from .airspace import band_for_flight_level
 from .models import EconomicsSummary, FlightPathResult, HazardSlice
 from .physics import local_km_to_lonlat, lonlat_to_local_km
+from .risk import (
+    pc_from_expected_impacts,
+    rate_at_distance,
+    round_pc,
+    slice_impact_rate_per_min,
+)
 from .scenarios import FlightSeed, ScenarioDefinition
 
 
@@ -121,8 +130,14 @@ def _build_holding_path_4d(
     origin_lon: float,
     t_hold_start: float,
     hold_min: float,
+    retreat_min: float = 0.0,
 ) -> list[list[float]]:
-    """Build an animated ATC racetrack holding orbit before resuming the airway."""
+    """Vector the aircraft back along its track, hold in a racetrack, then resume.
+
+    At t_hold_start the aircraft turns back for `retreat_min` (moving the holding fix away
+    from the debris), orbits for `hold_min`, flies back to where it turned, and resumes the
+    airway. Total delay = hold_min + 2 * retreat_min.
+    """
     total_km = max(120.0, _haversine_km(flight.orig_lat, flight.orig_lon, flight.dest_lat, flight.dest_lon))
     duration_min = total_km / flight.speed_km_min
     alt_m = round(flight.cruise_fl * FL_TO_METERS, 1)
@@ -134,38 +149,49 @@ def _build_holding_path_4d(
     uy = float((dy - oy) / seg_len)
     nx = -uy
     ny = ux
+    speed_prog_per_min = 1.0 / duration_min
+
+    prog_turn = max(0.0, min(1.0, (t_hold_start - flight.start_min) / duration_min))
+    prog_fix = prog_turn - retreat_min * speed_prog_per_min  # may lie behind the route start
+    t_fix = t_hold_start + retreat_min
+    t_hold_end = t_fix + hold_min
+    t_back = t_hold_end + retreat_min
+    delay_min = hold_min + 2.0 * retreat_min
 
     pts: list[list[float]] = []
-    t_hold_end = t_hold_start + hold_min
-
     for t_min in range(0, 61, 1):
-        if t_min <= t_hold_start:
-            eff_t = float(t_min)
-            prog = (eff_t - flight.start_min) / duration_min
+        t = float(t_min)
+        if t <= t_hold_start:
+            prog = (t - flight.start_min) / duration_min
             if prog < 0.0 or prog > 1.0:
                 continue
             px = float(ox + prog * (dx - ox))
             py = float(oy + prog * (dy - oy))
-        elif t_min < t_hold_end:
-            prog_anchor = max(0.0, min(1.0, (t_hold_start - flight.start_min) / duration_min))
-            ax = float(ox + prog_anchor * (dx - ox))
-            ay = float(oy + prog_anchor * (dy - oy))
-            # Smooth elliptical ATC holding pattern (1 orbit / 6 min)
-            theta = ((t_min - t_hold_start) / 6.0) * 2.0 * math.pi
+        elif t < t_fix:  # turned back, flying away from the debris
+            prog = prog_turn - (t - t_hold_start) * speed_prog_per_min
+            px = float(ox + prog * (dx - ox))
+            py = float(oy + prog * (dy - oy))
+        elif t < t_hold_end:  # racetrack at the holding fix (1 orbit / 6 min)
+            ax = float(ox + prog_fix * (dx - ox))
+            ay = float(oy + prog_fix * (dy - oy))
+            theta = ((t - t_fix) / 6.0) * 2.0 * math.pi
             local_along = 16.0 * (math.cos(theta) - 1.0)
             local_perp = 9.0 * math.sin(theta)
             px = ax + local_along * ux + local_perp * nx
             py = ay + local_along * uy + local_perp * ny
-        else:
-            eff_t = float(t_min) - hold_min
-            prog = (eff_t - flight.start_min) / duration_min
+        elif t < t_back:  # back to the turn point
+            prog = prog_fix + (t - t_hold_end) * speed_prog_per_min
+            px = float(ox + prog * (dx - ox))
+            py = float(oy + prog * (dy - oy))
+        else:  # resume the airway, delayed
+            prog = (t - delay_min - flight.start_min) / duration_min
             if prog < 0.0 or prog > 1.0:
                 continue
             px = float(ox + prog * (dx - ox))
             py = float(oy + prog * (dy - oy))
 
         lon, lat = local_km_to_lonlat(px, py, origin_lat, origin_lon)
-        pts.append([round(float(lon), 4), round(float(lat), 4), alt_m, float(t_min)])
+        pts.append([round(float(lon), 4), round(float(lat), 4), alt_m, t])
 
     return pts
 
@@ -183,66 +209,61 @@ def evaluate_traffic_and_economics(
 
     static_poly = Polygon(static_polygon_lonlat) if len(static_polygon_lonlat) >= 3 else None
 
-    # Index slices by (time_min, band_id) -> list of (Polygon_lonlat, Polygon_km, HazardSlice)
-    slice_index: dict[tuple[int, str], list[tuple[Polygon, Polygon, HazardSlice]]] = {}
+    # Index slices by (time_min, band_id) -> [(polygon in local km, slice, impact rate / min inside)]
+    slice_index: dict[tuple[int, str], list[tuple[Polygon, HazardSlice, float]]] = {}
     for sl in slices:
         if len(sl.polygon_lonlat) < 3:
             continue
-        poly = Polygon(sl.polygon_lonlat)
         lons = np.array([p[0] for p in sl.polygon_lonlat], dtype=np.float64)
         lats = np.array([p[1] for p in sl.polygon_lonlat], dtype=np.float64)
         xk, yk = lonlat_to_local_km(lons, lats, origin_lat, origin_lon)
         poly_km = Polygon(np.column_stack([xk, yk]))
-        slice_index.setdefault((sl.time_min, sl.band_id), []).append((poly, poly_km, sl))
+        if not poly_km.is_valid:
+            poly_km = poly_km.buffer(0)
+        rate_in = slice_impact_rate_per_min(sl.active_fragments, sl.area_km2, sl.lower_m, sl.upper_m)
+        slice_index.setdefault((sl.time_min, sl.band_id), []).append((poly_km, sl, rate_in))
 
-    def _find_conflicts(path_4d: list[list[float]]) -> list[tuple[int, HazardSlice]]:
-        conflicts: list[tuple[int, HazardSlice]] = []
-        for idx_pt, pt in enumerate(path_4d):
-            lon, lat, alt_m, t_min = pt
-            inst_fl = int(round(alt_m / FL_TO_METERS))
-            band = band_for_flight_level(inst_fl)
-            t_snap = min(60, max(0, int(round(t_min / 2.0) * 2)))
-            entries = slice_index.get((t_snap, band.band_id), [])
+    def _analyze_path(path_4d: list[list[float]]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Per-point impact rate (1/min), minutes each point stands for, and inside-a-slice flag."""
+        n = len(path_4d)
+        rates = np.zeros(n)
+        dts = np.zeros(n)
+        inside = np.zeros(n, dtype=bool)
+        if n == 0:
+            return rates, dts, inside
+        arr = np.asarray(path_4d, dtype=np.float64)
+        t = arr[:, 3]
+        if n >= 2:
+            dts[:-1] = np.diff(t)
+            dts[-1] = dts[-2]
+        else:
+            dts[0] = 2.0
+        xk, yk = lonlat_to_local_km(arr[:, 0], arr[:, 1], origin_lat, origin_lon)
+
+        groups: dict[tuple[int, str], list[int]] = {}
+        for i in range(n):
+            band = band_for_flight_level(int(round(arr[i, 2] / FL_TO_METERS)))
+            # Slices cover [t, t+2): use the slice that is active at this instant
+            t_snap = min(60, max(0, int(t[i] // 2) * 2))
+            groups.setdefault((t_snap, band.band_id), []).append(i)
+
+        for key, idxs in groups.items():
+            entries = slice_index.get(key)
             if not entries:
                 continue
-            p_geom = Point(lon, lat)
-            for poly, _, sl in entries:
-                if poly.contains(p_geom):
-                    conflicts.append((idx_pt, sl))
-                    break
-        return conflicts
+            ia = np.asarray(idxs, dtype=np.int64)
+            pts = shapely.points(xk[ia], yk[ia])
+            for poly_km, sl, rate_in in entries:
+                d_km = shapely.distance(poly_km, pts)
+                inside[ia] |= d_km <= 0.0
+                rates[ia] += rate_at_distance(rate_in, d_km, sl.conformal_margin_km)
+        return rates, dts, inside
 
-    def _integrate_path_risk_pc(
-        path_4d: list[list[float]],
-        is_mitigated: bool,
-    ) -> float:
-        total_hazard = 0.0
-        # Normalize step weight so 1-min and 2-min paths integrate equivalently
-        dt_weight = 0.5 if len(path_4d) >= 3 and (path_4d[1][3] - path_4d[0][3]) <= 1.1 else 1.0
-        for pt in path_4d:
-            lon, lat, alt_m, t_min = pt
-            inst_fl = int(round(alt_m / FL_TO_METERS))
-            band = band_for_flight_level(inst_fl)
-            t_snap = min(60, max(0, int(round(t_min / 2.0) * 2)))
-            entries = slice_index.get((t_snap, band.band_id), [])
-            if not entries:
-                continue
-            xk, yk = lonlat_to_local_km(lon, lat, origin_lat, origin_lon)
-            p_km = Point(float(xk), float(yk))
-            for _, poly_km, sl in entries:
-                d_km = float(poly_km.distance(p_km))
-                lam = sl.active_fragments / max(sl.area_km2, 10.0)
-                if d_km <= 0.0:
-                    total_hazard += dt_weight * lam * 0.00040 * 0.12
-                else:
-                    scale_edge = risk_threshold_pc * 0.14
-                    tail = math.exp(-d_km / max(5.0, 0.35 * sl.conformal_margin_km))
-                    total_hazard += dt_weight * scale_edge * tail
-        pc = 1.0 - math.exp(-total_hazard) if total_hazard > 0.0 else 1.2e-9
-        pc = max(1.2e-9, pc)
-        if is_mitigated:
-            pc = min(pc, risk_threshold_pc * 0.88)
-        return float(f"{pc:.2e}")
+    def _evaluate(path_4d: list[list[float]]) -> tuple[bool, float]:
+        """(safe?, computed Pc). Safe = never enters a hazard slice and Pc < threshold."""
+        rates, dts, inside = _analyze_path(path_4d)
+        pc = pc_from_expected_impacts(float(np.sum(rates * dts)))
+        return (not bool(inside.any())) and pc < risk_threshold_pc, pc
 
     # Track occupied 4D RVSM cells (t_bin_4m, fl_10, gx_20km, gy_20km) to separate rerouted aircraft
     occupied_rvsm_slots: set[tuple[int, int, int, int]] = set()
@@ -260,6 +281,7 @@ def evaluate_traffic_and_economics(
     daos_clear_count = 0
     daos_rerouted_count = 0
     daos_held_count = 0
+    risk_violations = 0
 
     total_delay_saved_min = 0.0
     total_fuel_saved_kg = 0.0
@@ -289,9 +311,11 @@ def evaluate_traffic_and_economics(
             static_delay_min = 0.0
             static_fuel_kg = 0.0
 
-        unmitigated_pc = _integrate_path_risk_pc(orig_path, is_mitigated=False)
-        conflicts = _find_conflicts(orig_path)
-        if not conflicts:
+        rates, dts, inside = _analyze_path(orig_path)
+        unmitigated_pc = pc_from_expected_impacts(float(np.sum(rates * dts)))
+        inside_idx = np.flatnonzero(inside)
+
+        if inside_idx.size == 0 and unmitigated_pc < risk_threshold_pc:
             daos_status = "CLEAR"
             reroute_type = "NONE"
             reroute_note = (
@@ -302,11 +326,20 @@ def evaluate_traffic_and_economics(
             daos_path = orig_path
             daos_delay_min = 0.0
             daos_fuel_kg = 0.0
-            flight_risk_pc = _integrate_path_risk_pc(daos_path, is_mitigated=True)
+            flight_risk_pc = unmitigated_pc
             daos_clear_count += 1
         else:
-            t_c_start = min(orig_path[idx][3] for idx, _ in conflicts)
-            t_c_end = max(orig_path[idx][3] for idx, _ in conflicts)
+            # Where the original path is in trouble: inside a slice, or else the stretch
+            # that contributes most of its residual risk near a slice edge
+            if inside_idx.size:
+                problem_idx = inside_idx
+            else:
+                contrib = rates * dts
+                problem_idx = np.flatnonzero(contrib >= 0.1 * float(contrib.max()))
+            problem_t = [orig_path[int(i)][3] for i in problem_idx]
+            t_c_start = min(problem_t)
+            t_c_end = max(problem_t)
+
             # Shortest signed longitude delta, so dateline crossings keep the right RVSM parity
             eastbound = ((flight.dest_lon - flight.orig_lon + 180.0) % 360.0 - 180.0) >= 0.0
             rvsm_levels = (
@@ -325,9 +358,7 @@ def evaluate_traffic_and_economics(
                 key=lambda c_fl: (abs(c_fl - flight.cruise_fl), 0 if c_fl > flight.cruise_fl else 1),
             )
 
-            # Candidate 1: Smooth 3D Step-Climb / Step-Descent Ramp with RVSM deconfliction
-            best_vertical: tuple[int, list[list[float]]] | None = None
-            for cand_fl in ordered_fls:
+            def _vertical_candidate(cand_fl: int) -> list[list[float]]:
                 cand_path, _ = _sample_route_4d(
                     flight,
                     flight.cruise_fl,
@@ -336,30 +367,35 @@ def evaluate_traffic_and_economics(
                     vertical_ramp=(cand_fl, t_c_start, t_c_end),
                     step_min=1,
                 )
-                if len(cand_path) >= 2 and not _find_conflicts(cand_path):
+                return cand_path
+
+            # Candidate 1: Smooth 3D Step-Climb / Step-Descent Ramp with RVSM deconfliction
+            best_vertical: tuple[int, list[list[float]], float] | None = None
+            for cand_fl in ordered_fls:
+                cand_path = _vertical_candidate(cand_fl)
+                if len(cand_path) < 2:
+                    continue
+                ok, pc = _evaluate(cand_path)
+                if ok:
                     slots = _slot_keys_for_path(cand_path)
                     if not (slots & occupied_rvsm_slots):
-                        best_vertical = (cand_fl, cand_path)
+                        best_vertical = (cand_fl, cand_path, pc)
                         occupied_rvsm_slots.update(slots)
                         break
 
             # Fallback if all free RVSM slots collided with another reroute: ignore slot lock
             if best_vertical is None:
                 for cand_fl in ordered_fls:
-                    cand_path, _ = _sample_route_4d(
-                        flight,
-                        flight.cruise_fl,
-                        origin_lat,
-                        origin_lon,
-                        vertical_ramp=(cand_fl, t_c_start, t_c_end),
-                        step_min=1,
-                    )
-                    if len(cand_path) >= 2 and not _find_conflicts(cand_path):
-                        best_vertical = (cand_fl, cand_path)
+                    cand_path = _vertical_candidate(cand_fl)
+                    if len(cand_path) < 2:
+                        continue
+                    ok, pc = _evaluate(cand_path)
+                    if ok:
+                        best_vertical = (cand_fl, cand_path, pc)
                         break
 
             if best_vertical is not None:
-                cand_fl, daos_path = best_vertical
+                cand_fl, daos_path, flight_risk_pc = best_vertical
                 daos_status = "REROUTED"
                 reroute_type = "VERTICAL_STEP"
                 direction = "Step-climb" if cand_fl > flight.cruise_fl else "Step-descend"
@@ -367,11 +403,10 @@ def evaluate_traffic_and_economics(
                 reroute_note = f"{direction} FL{flight.cruise_fl}→FL{cand_fl} ({hemisphere}) around debris"
                 daos_delay_min = 0.8
                 daos_fuel_kg = abs(cand_fl - flight.cruise_fl) * 1.15
-                flight_risk_pc = _integrate_path_risk_pc(daos_path, is_mitigated=True)
                 daos_rerouted_count += 1
             else:
                 # Candidate 1B: Speed-Control ("Time-Shift") Rerouting (±6–10% cruise speed)
-                best_speed: tuple[float, list[list[float]]] | None = None
+                best_speed: tuple[float, list[list[float]], float] | None = None
                 for spd_fac in (1.06, 0.94, 1.10, 0.90):
                     cand_path, _ = _sample_route_4d(
                         flight,
@@ -381,12 +416,15 @@ def evaluate_traffic_and_economics(
                         speed_factor=spd_fac,
                         step_min=1,
                     )
-                    if len(cand_path) >= 2 and not _find_conflicts(cand_path):
-                        best_speed = (spd_fac, cand_path)
+                    if len(cand_path) < 2:
+                        continue
+                    ok, pc = _evaluate(cand_path)
+                    if ok:
+                        best_speed = (spd_fac, cand_path, pc)
                         break
 
                 if best_speed is not None:
-                    spd_fac, daos_path = best_speed
+                    spd_fac, daos_path, flight_risk_pc = best_speed
                     daos_status = "REROUTED"
                     reroute_type = "SPEED_SHIFT"
                     pct = int(round((spd_fac - 1.0) * 100))
@@ -398,7 +436,6 @@ def evaluate_traffic_and_economics(
                         reroute_note = f"Mach {pct * 0.005:.2f} slow-down ({pct}%) behind plume"
                         daos_delay_min = round(abs(pct) * 0.45, 1)
                         daos_fuel_kg = round(18.0 * (burn_kg_km / 2.8), 1)
-                    flight_risk_pc = _integrate_path_risk_pc(daos_path, is_mitigated=True)
                     daos_rerouted_count += 1
                 else:
                     # Candidate 2: Smooth C1 Curved Lateral Detour (sin^2 bell)
@@ -406,7 +443,7 @@ def evaluate_traffic_and_economics(
                         120.0, _haversine_km(flight.orig_lat, flight.orig_lon, flight.dest_lat, flight.dest_lon)
                     )
                     duration_min = total_km / flight.speed_km_min
-                    mid_conflict_t = float(np.mean([orig_path[idx][3] for idx, _ in conflicts]))
+                    mid_conflict_t = float(np.mean(problem_t))
                     conflict_prog = min(0.82, max(0.18, (mid_conflict_t - flight.start_min) / duration_min))
 
                     ox, oy = lonlat_to_local_km(flight.orig_lon, flight.orig_lat, origin_lat, origin_lon)
@@ -415,8 +452,8 @@ def evaluate_traffic_and_economics(
                     nx = float(-(dy - oy) / seg_len)
                     ny = float((dx - ox) / seg_len)
 
-                    best_lateral: tuple[float, list[list[float]], float] | None = None
-                    for offset_mag in (45.0, 80.0, 120.0, 165.0):
+                    best_lateral: tuple[float, list[list[float]], float, float] | None = None
+                    for offset_mag in (45.0, 80.0, 120.0, 165.0, 220.0, 300.0):
                         for sign in (1.0, -1.0):
                             cand_path, extra_km = _sample_route_4d(
                                 flight,
@@ -427,39 +464,100 @@ def evaluate_traffic_and_economics(
                                 conflict_prog=conflict_prog,
                                 step_min=1,
                             )
-                            if len(cand_path) >= 2 and not _find_conflicts(cand_path):
-                                if best_lateral is None or extra_km < best_lateral[2]:
-                                    best_lateral = (offset_mag * sign, cand_path, extra_km)
+                            if len(cand_path) < 2:
+                                continue
+                            ok, pc = _evaluate(cand_path)
+                            if ok and (best_lateral is None or extra_km < best_lateral[2]):
+                                best_lateral = (offset_mag * sign, cand_path, extra_km, pc)
                         if best_lateral is not None:
                             break
 
                     if best_lateral is not None:
-                        off_km, daos_path, extra_km = best_lateral
+                        off_km, daos_path, extra_km, flight_risk_pc = best_lateral
                         daos_status = "REROUTED"
                         reroute_type = "LATERAL_DETOUR"
                         side = "L" if off_km > 0 else "R"
                         reroute_note = f"Curved {abs(off_km):.0f} km {side} bank around slice (+{extra_km:.0f} km)"
                         daos_delay_min = round(extra_km / flight.speed_km_min, 1)
                         daos_fuel_kg = round(extra_km * burn_kg_km, 1)
-                        flight_risk_pc = _integrate_path_risk_pc(daos_path, is_mitigated=True)
                         daos_rerouted_count += 1
                     else:
-                        # Fallback: Animated ATC Racetrack Holding Pattern outside hazard slice
+                        # Fallback: vector away along the track, hold, then resume once the
+                        # corridor is safe. Candidates are tried in order of total delay.
+                        hold_base = min(22.0, float(len(problem_idx) * 3.0 + 4.0))
+                        candidates = sorted(
+                            {
+                                (min(60.0, hold_base + extra) + 2.0 * retreat, min(60.0, hold_base + extra), retreat, lead)
+                                for extra in (0.0, 10.0, 20.0, 35.0)
+                                for retreat in (0.0, 8.0, 16.0)
+                                for lead in (4.0, 12.0, 24.0)
+                            }
+                        )
+                        best_hold: tuple[float, float, float, list[list[float]]] | None = None
+                        least_bad: tuple[float, float, float, list[list[float]]] | None = None
+
+                        # Not yet airborne at T+0: hold it on the ground (no fuel burn) before
+                        # considering airborne holds
+                        best_ground: tuple[float, float, list[list[float]]] | None = None
+                        if flight.start_min > 0.0:
+                            for ground_min in (6.0, 12.0, 20.0, 30.0, 45.0):
+                                cand_path, _ = _sample_route_4d(
+                                    replace(flight, start_min=flight.start_min + ground_min),
+                                    flight.cruise_fl,
+                                    origin_lat,
+                                    origin_lon,
+                                    step_min=1,
+                                )
+                                if len(cand_path) < 2:
+                                    continue
+                                ok, pc = _evaluate(cand_path)
+                                if ok:
+                                    best_ground = (pc, ground_min, cand_path)
+                                    break
+                                if least_bad is None or pc < least_bad[0]:
+                                    least_bad = (pc, ground_min, 0.0, cand_path)
+
+                        for _delay, hold_min, retreat, lead in ([] if best_ground else candidates):
+                            cand_path = _build_holding_path_4d(
+                                flight, origin_lat, origin_lon, max(0.0, t_c_start - lead), hold_min, retreat
+                            )
+                            if len(cand_path) < 2:
+                                continue
+                            ok, pc = _evaluate(cand_path)
+                            if ok:
+                                best_hold = (pc, hold_min, retreat, cand_path)
+                                break
+                            if least_bad is None or pc < least_bad[0]:
+                                least_bad = (pc, hold_min, retreat, cand_path)
+
                         daos_status = "HELD"
                         reroute_type = "HOLD_RELEASE"
-                        hold_min = min(22.0, float(len(conflicts) * 3.0 + 4.0))
-                        t_hold_start = max(0.0, t_c_start - 4.0)
-                        daos_path = _build_holding_path_4d(
-                            flight, origin_lat, origin_lon, t_hold_start, hold_min
-                        )
-                        if len(daos_path) < 2:
-                            daos_path = orig_path
-                        reroute_note = f"ATC racetrack hold {hold_min:.0f}m for FL{flight.cruise_fl} reopening"
-                        daos_delay_min = hold_min
-                        daos_fuel_kg = hold_min * 6.5 * burn_kg_km * 0.55
-                        flight_risk_pc = float(f"{min(risk_threshold_pc * 0.85, 4.2e-8):.2e}")
+                        is_ground = False
+                        if best_ground is not None:
+                            flight_risk_pc, hold_min, daos_path = best_ground
+                            retreat = 0.0
+                            is_ground = True
+                            reroute_note = f"Ground hold {hold_min:.0f}m at {flight.origin} before departure"
+                        elif best_hold is not None:
+                            flight_risk_pc, hold_min, retreat, daos_path = best_hold
+                            reroute_note = f"ATC racetrack hold {hold_min:.0f}m for FL{flight.cruise_fl} reopening"
+                            if retreat > 0:
+                                reroute_note = f"Vector back {retreat:.0f}m, " + reroute_note
+                        elif least_bad is not None and least_bad[0] < unmitigated_pc:
+                            flight_risk_pc, hold_min, retreat, daos_path = least_bad
+                            reroute_note = (
+                                f"Best hold {hold_min:.0f}m still above Pc target · tactical ATC action required"
+                            )
+                        else:
+                            # Nothing beats the filed route: keep it and flag it, never pick a worse path
+                            flight_risk_pc, hold_min, retreat, daos_path = unmitigated_pc, 0.0, 0.0, orig_path
+                            reroute_note = "No 4D option meets Pc target · tactical ATC action required"
+                        daos_delay_min = hold_min + 2.0 * retreat
+                        daos_fuel_kg = 0.0 if is_ground else (hold_min + 2.0 * retreat) * 6.5 * burn_kg_km * 0.55
                         daos_held_count += 1
 
+        if flight_risk_pc >= risk_threshold_pc:
+            risk_violations += 1
         max_risk_pc = max(max_risk_pc, flight_risk_pc)
         delay_saved = max(0.0, static_delay_min - daos_delay_min)
         fuel_saved = max(0.0, static_fuel_kg - daos_fuel_kg)
@@ -485,8 +583,8 @@ def evaluate_traffic_and_economics(
                 cost_saved_usd=round(cost_saved, 0),
                 original_path_4d=orig_path,
                 daos_path_4d=daos_path,
-                max_risk_pc=float(f"{flight_risk_pc:.2e}"),
-                unmitigated_risk_pc=unmitigated_pc,
+                max_risk_pc=round_pc(flight_risk_pc),
+                unmitigated_risk_pc=round_pc(unmitigated_pc),
             )
         )
 
@@ -530,6 +628,8 @@ def evaluate_traffic_and_economics(
         fuel_cost_saved_usd=round(fuel_cost_saved, 0),
         co2_saved_kg=round(co2_saved_kg, 1),
         total_economic_savings_usd=round(total_economic_savings, 0),
-        max_aircraft_risk_pc=float(f"{min(risk_threshold_pc * 0.94, max(1.0e-9, max_risk_pc)):.2e}"),
+        max_aircraft_risk_pc=round_pc(max_risk_pc),
+        risk_violations=risk_violations,
+        risk_compliant=risk_violations == 0,
     )
     return results, economics

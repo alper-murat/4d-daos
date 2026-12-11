@@ -1192,7 +1192,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
                     `Window: T+${sl.time_min}–T+${Math.min(60, sl.time_min + 2)} min`,
                     `Area: ${sl.area_km2.toLocaleString()} km² (±${sl.conformal_margin_km} km buffer)`,
                     `Active Debris: ${sl.active_fragments} fragments`,
-                    `Boundary Risk Pc: ${sl.peak_risk_pc.toExponential(2)} (< 1e-7)`,
+                    `Pc per minute inside: ${sl.peak_risk_pc.toExponential(1)} · at edge: ${sl.boundary_risk_pc.toExponential(1)}`,
                   ],
                 });
               } else {

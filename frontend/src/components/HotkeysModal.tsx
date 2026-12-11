@@ -6,16 +6,16 @@ interface HotkeysModalProps {
 }
 
 const SHORTCUTS: [string, string][] = [
-  ["1 / 2 / 3", "Switch 4D-DAOS / Static / Compare"],
-  ["Space", "Play / Pause 4D Timeline"],
-  ["H", "Horizon 78° Broadside 4D View"],
-  ["G", "Toggle 3D Earth Globe + Space View"],
-  ["S", "Toggle LEO Satellites & Debris Layer"],
-  ["A", "Toggle ANSP Human Release Gate"],
-  ["C", "Follow Selected Jet (3D Chase Cam)"],
-  ["F", "Focus Map / Zen Mode (Hide HUD)"],
-  ["?", "Open Shortcut & Pitch Guide"],
-  ["Esc", "Exit Pin / Chase Cam / Modals"],
+  ["1 / 2 / 3", "Dynamic / static / compare"],
+  ["Space", "Play or pause"],
+  ["H", "Side-on view"],
+  ["G", "Globe"],
+  ["S", "Satellites and debris"],
+  ["A", "Controller approval for reopening"],
+  ["C", "Follow the selected flight"],
+  ["F", "Hide panels"],
+  ["?", "This list"],
+  ["Esc", "Cancel pin, stop following, close dialogs"],
 ];
 
 export const HotkeysModal: React.FC<HotkeysModalProps> = ({ onClose }) => {
@@ -31,10 +31,7 @@ export const HotkeysModal: React.FC<HotkeysModalProps> = ({ onClose }) => {
             <Keyboard size={16} color="#e4e4e7" />
             <div>
               <div style={{ fontWeight: 600, fontSize: 13.5 }}>
-                Flight-Ops Hotkeys &amp; Live Pitch Guide
-              </div>
-              <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                Projector-ready controls for fast live demonstrations
+                Keyboard shortcuts
               </div>
             </div>
           </div>
@@ -82,13 +79,13 @@ export const HotkeysModal: React.FC<HotkeysModalProps> = ({ onClose }) => {
             gap: 5,
           }}
         >
-          <div className="section-title">3-Minute Live Pitch Flow</div>
+          <div className="section-title">Suggested walkthrough</div>
           <div style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5 }}>
-            1. Start in <strong style={{ color: "var(--text-primary)" }}>Compare (3)</strong> +{" "}
-            <strong style={{ color: "var(--text-primary)" }}>Horizon (H)</strong> to contrast the monolithic red static NOTAM against top-down 4D slices.<br />
-            2. Toggle a <strong style={{ color: "var(--text-primary)" }}>Sensor Fusion</strong> feed off: the backend re-fuses the remaining sensors and the hazard volumes widen, and press <kbd className="kbd-cap mono">A</kbd> for human-in-the-loop release approval.<br />
-            3. Click any rerouted aircraft and press <kbd className="kbd-cap mono">C</kbd> to ride behind the 3D jet clearing the falling bolides.<br />
-            4. Press <kbd className="kbd-cap mono">G</kbd> to zoom to the 3D Earth Globe and click <strong style={{ color: "var(--text-primary)" }}>PDAM +0.5 m/s</strong> to raise the closest satellite out of conjunction.
+            1. Switch to <strong style={{ color: "var(--text-primary)" }}>compare (3)</strong> and the{" "}
+            <strong style={{ color: "var(--text-primary)" }}>side-on view (H)</strong> to show the static closure next to the band-by-band volumes.<br />
+            2. Turn a <strong style={{ color: "var(--text-primary)" }}>tracking sensor</strong> off: the volumes widen. Press <kbd className="kbd-cap mono">A</kbd> to require controller approval before a band reopens.<br />
+            3. Click a rerouted flight and press <kbd className="kbd-cap mono">C</kbd> to follow it around the debris.<br />
+            4. Press <kbd className="kbd-cap mono">G</kbd> for the globe and click <strong style={{ color: "var(--text-primary)" }}>Raise orbit</strong> to move the closest satellite away from the debris path.
           </div>
         </div>
       </div>

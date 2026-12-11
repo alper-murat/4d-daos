@@ -63,7 +63,7 @@ export const CameraDock: React.FC<CameraDockProps> = ({
       <button
         className={`cam-icon-btn ${pitch <= 15 ? "active" : ""}`}
         onClick={() => onSetCamera(0, 0, 650)}
-        title="Top-Down 0° View"
+        title="Top-down view"
       >
         <Map size={14} />
       </button>
@@ -71,7 +71,7 @@ export const CameraDock: React.FC<CameraDockProps> = ({
       <button
         className={`cam-icon-btn ${pitch > 15 && pitch < 65 ? "active" : ""}`}
         onClick={() => onSetCamera(50, defaultBearing, 650)}
-        title="3D Perspective 50°"
+        title="Perspective view"
       >
         <Box size={14} />
       </button>
@@ -82,7 +82,7 @@ export const CameraDock: React.FC<CameraDockProps> = ({
           onSetCamera(78, horizonBearing, 750);
           if (verticalScale < 6.5) onChangeVerticalScale(7.0);
         }}
-        title="Horizon 78° Broadside 4D View (Key: H)"
+        title="Side-on view (H)"
       >
         <Eye size={14} />
       </button>
@@ -90,7 +90,7 @@ export const CameraDock: React.FC<CameraDockProps> = ({
       <button
         className={`cam-icon-btn ${orbitDragMode ? "active" : ""}`}
         onClick={() => onToggleOrbitDrag(!orbitDragMode)}
-        title={orbitDragMode ? "Orbit Drag ON (Left-drag tilts & orbits)" : "Enable Left-Drag Orbit"}
+        title={orbitDragMode ? "Left-drag rotates the camera (on)" : "Left-drag rotates the camera"}
       >
         <Move3d size={14} />
       </button>
@@ -98,7 +98,7 @@ export const CameraDock: React.FC<CameraDockProps> = ({
       <button
         className={`cam-icon-btn ${autoOrbit ? "active" : ""}`}
         onClick={onToggleAutoOrbit}
-        title="Toggle 360° Auto-Orbit Spin"
+        title="Auto-rotate"
       >
         <Orbit size={14} />
       </button>
@@ -106,7 +106,7 @@ export const CameraDock: React.FC<CameraDockProps> = ({
       <button
         className={`cam-icon-btn ${popoverOpen ? "active" : ""}`}
         onClick={() => setPopoverOpen((o) => !o)}
-        title="Camera Sliders, Map Style & 3D Mountains"
+        title="Camera, map style and terrain"
       >
         <SlidersHorizontal size={14} />
       </button>
@@ -115,8 +115,8 @@ export const CameraDock: React.FC<CameraDockProps> = ({
       {popoverOpen && (
         <div className="camera-popover glass-panel">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontSize: 10, fontWeight: 600, color: "#a1a1aa", letterSpacing: "0.07em" }}>
-              CAMERA & TERRAIN
+            <span style={{ fontSize: 11.5, fontWeight: 600, color: "#a1a1aa" }}>
+              Camera and terrain
             </span>
             <button
               className="rail-collapse-btn"
@@ -148,7 +148,7 @@ export const CameraDock: React.FC<CameraDockProps> = ({
 
           <div className="slider-row">
             <div className="slider-label">
-              <span>Tilt (Horizon)</span>
+              <span>Tilt</span>
               <span className="mono">{pitch}°</span>
             </div>
             <input
@@ -180,7 +180,7 @@ export const CameraDock: React.FC<CameraDockProps> = ({
 
           <div className="slider-row">
             <div className="slider-label">
-              <span>4D Altitude Scale</span>
+              <span>Altitude exaggeration</span>
               <span className="mono">{verticalScale.toFixed(1)}×</span>
             </div>
             <input

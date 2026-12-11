@@ -26,38 +26,38 @@ function buildExecutiveBriefMarkdown(
       (b) =>
         `- **${b.band_label}**: ${
           b.first_active_min === null
-            ? "Unrestricted across full 60m window"
-            : `Reopens at T+${b.reopen_min}m (Peak ${b.peak_area_km2.toLocaleString()} km²)`
+            ? "Never affected"
+            : `Reopens at T+${b.reopen_min} min (peak ${b.peak_area_km2.toLocaleString()} km²)`
         }`
     )
     .join("\n");
 
   const spaceLine = conjunctionAlert
     ? `${conjunctionAlert.assetName} (${conjunctionAlert.status}, closest approach ${conjunctionAlert.missDistanceKm} km at ${conjunctionAlert.altKm} km LEO)`
-    : "Nominal LEO screening across ISS, Tiangong, EO flagships & tracked debris shells";
+    : "No close approach found";
 
   return [
-    `# 4D-DAOS Post-Incident Executive Brief`,
+    `# 4D-DAOS incident summary`,
     ``,
     `**Scenario:** ${sim.scenario.name}  `,
     `**Affected FIRs:** ${sim.scenario.fir_codes}  `,
     `**Breakup Origin:** ${sim.scenario.breakup_lat.toFixed(2)}°, ${sim.scenario.breakup_lon.toFixed(2)}° @ ${sim.scenario.default_breakup_alt_km} km  `,
     `**Engine:** ${m.engine_used.toUpperCase()} (${m.compute_time_ms} ms compute · ${m.speedup_factor}× vs Monte Carlo · ${m.conformal_coverage_pct !== null ? `${m.conformal_coverage_pct}% held-out conformal coverage` : "reference Monte Carlo"})  `,
-    `**Governance:** ${authoritySummary ?? "ANSP Human-in-the-Loop Release Protocol"}  `,
+    `**Reopening:** ${authoritySummary ?? "Bands reopen automatically once their Pc is below the target"}  `,
     ``,
-    `## 1. Operational & Economic ROI`,
-    `- **4D Airspace Saved:** ${e.volume_hours_saved_pct}% (${Math.round(e.volume_hours_daos).toLocaleString()} vs ${Math.round(e.volume_hours_static).toLocaleString()} km²·h static lock)`,
-    `- **Flights Kept Operational:** ${e.flights_kept_operational} / ${e.static_blocked_flights} blocked by static NOTAM (${e.daos_rerouted_flights} dynamically rerouted, ${e.daos_held_flights} ground-held)`,
-    `- **Estimated Direct Airline Savings:** $${e.total_economic_savings_usd.toLocaleString()} USD`,
-    `- **Delay Avoided:** ${Math.round(e.delay_minutes_saved).toLocaleString()} min`,
-    `- **Fuel & CO₂ Avoided:** ${Math.round(e.fuel_saved_kg).toLocaleString()} kg Jet-A · ${(e.co2_saved_kg / 1000).toFixed(1)} t CO₂`,
+    `## 1. Operational impact`,
+    `- **Airspace freed vs static closure:** ${e.volume_hours_saved_pct}% (${Math.round(e.volume_hours_daos).toLocaleString()} vs ${Math.round(e.volume_hours_static).toLocaleString()} km²·h static lock)`,
+    `- **Flights kept moving:** ${e.flights_kept_operational} / ${e.static_blocked_flights} blocked by static NOTAM (${e.daos_rerouted_flights} dynamically rerouted, ${e.daos_held_flights} ground-held)`,
+    `- **Estimated airline savings:** $${e.total_economic_savings_usd.toLocaleString()} USD`,
+    `- **Delay avoided:** ${Math.round(e.delay_minutes_saved).toLocaleString()} min`,
+    `- **Fuel and CO₂ avoided (est.):** ${Math.round(e.fuel_saved_kg).toLocaleString()} kg Jet-A · ${(e.co2_saved_kg / 1000).toFixed(1)} t CO₂`,
     ``,
-    `## 2. Aviation Safety & Orbital Compliance`,
-    `- **Target Risk Threshold (FAA/EASA Pc):** < ${m.risk_threshold_pc.toExponential(0)}`,
-    `- **Peak Computed Aircraft Risk (4D-DAOS paths):** ${e.max_aircraft_risk_pc.toExponential(2)} (${e.risk_compliant ? "target met for every flight" : `${e.risk_violations} flight${e.risk_violations === 1 ? "" : "s"} above target: tactical ATC action required`})`,
-    `- **Space Domain Screening (STM):** ${spaceLine}`,
+    `## 2. Safety`,
+    `- **Risk target (Pc per flight):** < ${m.risk_threshold_pc.toExponential(0)}`,
+    `- **Highest computed flight Pc:** ${e.max_aircraft_risk_pc.toExponential(2)} (${e.risk_compliant ? "target met for every flight" : `${e.risk_violations} flight${e.risk_violations === 1 ? "" : "s"} above target, needs controller action`})`,
+    `- **Satellite closest approach:** ${spaceLine}`,
     ``,
-    `## 3. Top-Down Altitude Reopening Schedule`,
+    `## 3. Band reopening schedule`,
     reopenLines,
   ].join("\n");
 }
@@ -145,10 +145,10 @@ export const NotamModal: React.FC<NotamModalProps> = ({
             <FileCode2 size={17} color="#e4e4e7" />
             <div>
               <div style={{ fontWeight: 600, fontSize: 14 }}>
-                Digital NOTAM, AIXM 4D GeoJSON &amp; Executive Brief
+                Export
               </div>
               <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                Time-bounded altitude release advisory &amp; post-incident operational ROI report
+                NOTAM text, GeoJSON of the closure volumes, and a summary report
               </div>
             </div>
           </div>
@@ -162,19 +162,19 @@ export const NotamModal: React.FC<NotamModalProps> = ({
             className={`rail-tab ${tab === "notam" ? "active" : ""}`}
             onClick={() => setTab("notam")}
           >
-            Digital NOTAM
+            NOTAM
           </button>
           <button
             className={`rail-tab ${tab === "geojson" ? "active" : ""}`}
             onClick={() => setTab("geojson")}
           >
-            AIXM GeoJSON
+            GeoJSON
           </button>
           <button
             className={`rail-tab ${tab === "brief" ? "active" : ""}`}
             onClick={() => setTab("brief")}
           >
-            Executive Brief
+            Summary
           </button>
         </div>
 
@@ -195,7 +195,7 @@ export const NotamModal: React.FC<NotamModalProps> = ({
                     ? "Copy Brief"
                     : tab === "geojson"
                     ? "Copy GeoJSON"
-                    : "Copy Digital NOTAM"}
+                    : "Copy NOTAM"}
                 </span>
               </button>
               {tab === "brief" && (
@@ -207,7 +207,7 @@ export const NotamModal: React.FC<NotamModalProps> = ({
               <button className="btn-action primary" onClick={handleDownload}>
                 <Download size={14} />
                 <span>
-                  {tab === "brief" ? "Download Brief (.md)" : "Download AIXM GeoJSON"}
+                  {tab === "brief" ? "Download summary (.md)" : "Download GeoJSON"}
                 </span>
               </button>
             </div>

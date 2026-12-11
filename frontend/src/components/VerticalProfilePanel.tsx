@@ -130,9 +130,9 @@ export const VerticalProfilePanel: React.FC<VerticalProfilePanelProps> = ({
       >
         <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, fontWeight: 700, color: "#7dd3fc" }}>
           <Layers size={13} />
-          <span>2D VERTICAL CROSS-SECTION RADAR (ALTITUDE vs DOWNRANGE KM)</span>
+          <span>Vertical profile · altitude vs downrange (km)</span>
         </div>
-        <button className="rail-collapse-btn" onClick={onClose} title="Hide Vertical Radar">
+        <button className="rail-collapse-btn" onClick={onClose} title="Close">
           <X size={13} />
         </button>
       </div>

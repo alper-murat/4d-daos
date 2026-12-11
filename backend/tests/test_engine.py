@@ -121,7 +121,7 @@ def test_notam_and_scenarios_endpoints() -> None:
     )
     assert notam.status_code == 200
     body = notam.json()
-    assert "4D-DAOS LAYERED AIRSPACE RELEASE SCHEDULE" in body["notam_text"]
+    assert "BAND RELEASE SCHEDULE" in body["notam_text"]
     assert body["aixm_geojson"]["type"] == "FeatureCollection"
     assert len(body["aixm_geojson"]["features"]) > 5
 
@@ -420,7 +420,7 @@ def test_unprotectable_flight_is_reported_above_target() -> None:
     assert len(results) == 1
     f = results[0]
     assert f.max_risk_pc >= 1e-7
-    assert "tactical ATC action required" in f.reroute_note
+    assert "needs controller action" in f.reroute_note
     assert econ.risk_compliant is False
     assert econ.risk_violations == 1
     assert econ.max_aircraft_risk_pc == f.max_risk_pc

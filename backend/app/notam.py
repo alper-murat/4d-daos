@@ -92,17 +92,17 @@ def build_digital_notam(sim: SimulationResponse) -> NotamResponse:
         [
             f"A) {sim.scenario.fir_codes}",
             f"B) {t_start}  C) {t_end} EST",
-            "D) TIME-PHASED 4D DYNAMIC DEBRIS RESPONSE AREA (SHADOW-MODE ADVISORY)",
+            "D) DEBRIS HAZARD AREA, CLOSED BY FL BAND AND TIME (ADVISORY ONLY)",
             "E) SPACE LAUNCH/REENTRY BREAKUP EVENT NEAR "
             f"{_format_position(sim.scenario.breakup_lat, sim.scenario.breakup_lon)}.",
-            "   4D-DAOS LAYERED AIRSPACE RELEASE SCHEDULE (TOP-DOWN REOPENING):",
+            "   BAND RELEASE SCHEDULE (HIGHEST BANDS REOPEN FIRST):",
             *band_lines,
             f"   PEAK AIRCRAFT IMPACT RISK PC {sim.economics.max_aircraft_risk_pc:.2E} "
             f"(CRITERION: < {sim.engine_metrics.risk_threshold_pc:.2E}, KE > 15 J): {compliance}.",
             f"   CONFORMAL BUFFER: +/-{sim.engine_metrics.conformal_margin_km:.1f} KM ({coverage}).",
-            f"   ESTIMATED 4D VOLUME-HOURS SAVED: {sim.economics.volume_hours_saved_pct:.1f}% "
-            f"VS MONOLITHIC STATIC CLOSURE.",
-            "   AUTHORITY NOTICE: FINAL CLOSURE & REOPENING AUTHORITY REMAINS WITH DESIGNATED ANSP / ATC.",
+            f"   ESTIMATED VOLUME-HOURS SAVED: {sim.economics.volume_hours_saved_pct:.1f}% "
+            f"VS FULL-HEIGHT STATIC CLOSURE.",
+            "   FINAL CLOSURE AND REOPENING DECISIONS REMAIN WITH THE ANSP / ATC.",
             "F) SFC   G) FL450",
         ]
     )

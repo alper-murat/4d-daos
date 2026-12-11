@@ -12,7 +12,7 @@ import {
   Radar,
   Satellite,
   ShieldBan,
-  Sparkles,
+  BookOpen,
   SplitSquareHorizontal,
 } from "lucide-react";
 import type { ScenarioId, ViewMode } from "../types";
@@ -115,19 +115,19 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
         <button
           className={`mode-btn ${viewMode === "daos" ? "active-daos" : ""}`}
           onClick={() => onViewModeChange("daos")}
-          title="4D Dynamic Optimization (Key: 1)"
+          title="Closures limited by time and altitude (1)"
         >
           {viewMode === "daos" ? (
             <span className="status-dot" style={{ background: "#22c55e" }} />
           ) : (
             <Layers3 size={13} />
           )}
-          <span>4D-DAOS</span>
+          <span>Dynamic</span>
         </button>
         <button
           className={`mode-btn ${viewMode === "static" ? "active-static" : ""}`}
           onClick={() => onViewModeChange("static")}
-          title="Conventional Static Closure (Key: 2)"
+          title="Conventional full-height closure for the whole hour (2)"
         >
           {viewMode === "static" ? (
             <span className="status-dot" style={{ background: "#ef4444" }} />
@@ -139,7 +139,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
         <button
           className={`mode-btn ${viewMode === "compare" ? "active-compare" : ""}`}
           onClick={() => onViewModeChange("compare")}
-          title="Overlay Both Volumes (Key: 3)"
+          title="Overlay both (3)"
         >
           {viewMode === "compare" ? (
             <span className="status-dot" style={{ background: "#eab308" }} />
@@ -155,7 +155,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
         <button
           className={`mode-btn ${isHorizon ? "active-compare" : ""}`}
           onClick={onToggleHorizon}
-          title="Near-horizontal 78° 4D view (Key: H)"
+          title="Side-on view (H)"
         >
           <Eye size={13} />
           <span className="cmd-hide-sm">Horizon</span>
@@ -165,7 +165,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           <button
             className={`mode-btn ${showGlobalPlanes ? "active-compare" : ""}`}
             onClick={onToggleGlobalPlanes}
-            title="Toggle Live Worldwide OpenSky Traffic"
+            title="Live worldwide traffic from OpenSky"
           >
             <Globe size={13} />
             <span className="mono">
@@ -175,14 +175,14 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           <button
             className={`mode-btn ${isGlobeMode ? "active-compare" : ""}`}
             onClick={onZoomWorld}
-            title="Switch between 3D Earth Globe and Corridor View"
+            title="Switch between globe and regional view (G)"
           >
             Globe
           </button>
           <button
             className={`mode-btn ${showSpaceLayer ? "active-daos" : ""}`}
             onClick={onToggleSpaceLayer}
-            title="Toggle LEO Satellites, Stations & Orbital Debris Shell"
+            title="Satellites and tracked debris (S)"
           >
             <Satellite size={13} />
             <span className="cmd-hide-sm">Space</span>
@@ -192,43 +192,43 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
         <button
           className={`mode-btn ${dropPinMode ? "active-static" : ""}`}
           onClick={onToggleDropPin}
-          title="Click anywhere on Earth to run 4D-DAOS there"
+          title="Place a breakup anywhere on the map"
         >
           <Crosshair size={13} />
-          <span className="cmd-hide-sm">{dropPinMode ? "Click Map" : "Pin"}</span>
+          <span className="cmd-hide-sm">{dropPinMode ? "Click map" : "Pin"}</span>
         </button>
 
         <button
           className={`mode-btn ${showVerticalRadar ? "active-compare" : ""}`}
           onClick={onToggleVerticalRadar}
-          title="Toggle 2D Vertical Cross-Section Radar"
+          title="Altitude vs downrange cross-section"
         >
           <Activity size={13} />
-          <span className="cmd-hide-sm">Radar</span>
+          <span className="cmd-hide-sm">Profile</span>
         </button>
 
         <button
           className={`mode-btn ${demoActive ? "active-daos" : ""}`}
           onClick={onToggleDemo}
-          title="3-Step Guided Demo Tour"
+          title="Three-step guided tour"
         >
-          <Sparkles size={13} />
-          <span className="cmd-hide-sm">{demoActive ? "Exit" : "Demo"}</span>
+          <BookOpen size={13} />
+          <span className="cmd-hide-sm">{demoActive ? "Exit tour" : "Tour"}</span>
         </button>
 
         <button
           className={`mode-btn ${focusMode ? "active-compare" : ""}`}
           onClick={onToggleFocus}
-          title="Focus Map / Zen Mode (Key: F)"
+          title="Hide panels (F)"
         >
           {focusMode ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-          <span className="cmd-hide-sm">{focusMode ? "HUD" : "Focus"}</span>
+          <span className="cmd-hide-sm">{focusMode ? "Panels" : "Focus"}</span>
         </button>
 
         <button
           className="mode-btn"
           onClick={onOpenHotkeys}
-          title="Keyboard Shortcuts & Pitch Guide (Key: ?)"
+          title="Keyboard shortcuts (?)"
         >
           <HelpCircle size={13} />
         </button>

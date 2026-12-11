@@ -14,7 +14,7 @@
   --status-warn: #eab308;
   --status-danger: #ef4444;
   --status-info: #38bdf8;
-  --font-display: "Space Grotesk", "Inter", -apple-system, sans-serif;
+  --font-display: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
 }
@@ -36,6 +36,14 @@ body,
   font-family: var(--font-sans);
   font-size: 12px;
   -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
 }
 
 .mono {
@@ -85,9 +93,8 @@ body,
   transform: translateX(-50%);
   z-index: 20;
   padding: 5px 11px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
-  letter-spacing: 0.05em;
   color: #e4e4e7;
   border-color: var(--border-strong);
   border-radius: 5px;
@@ -329,10 +336,8 @@ body,
   padding: 8px 12px;
 }
 .telemetry-cell-label {
-  font-size: 9.5px;
+  font-size: 10.5px;
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
 }
 .telemetry-cell-val {
   font-size: 13px;
@@ -438,22 +443,17 @@ body,
 }
 
 .section-title {
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
 
-/* Restrained Flat Badges */
 .badge {
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
   padding: 2px 5px;
   border-radius: 3px;
   border: 1px solid transparent;
@@ -512,7 +512,7 @@ body,
 }
 .seg-sub {
   display: block;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 400;
   color: var(--text-muted);
   margin-top: 2px;

@@ -53,16 +53,16 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
 
   return (
     <div className="playback-bar glass-panel">
-      <button className="play-btn" onClick={onTogglePlay} title="Play / Pause (Key: Space)">
+      <button className="play-btn" onClick={onTogglePlay} title="Play / pause (Space)">
         {isPlaying ? <Pause size={15} /> : <Play size={15} />}
       </button>
-      <button className="play-btn" onClick={onReset} title="Reset to T+00:00">
+      <button className="play-btn" onClick={onReset} title="Back to T+0">
         <RotateCcw size={14} />
       </button>
 
       <div style={{ minWidth: 84 }}>
-        <div style={{ fontSize: 9, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
-          Incident Clock
+        <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+          Since breakup
         </div>
         <div className="mono" style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text-primary)" }}>
           T+{String(mins).padStart(2, "0")}:{String(secs).padStart(2, "0")}
@@ -123,19 +123,19 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
         }}
       >
         <div>
-          <div style={{ fontSize: 9, color: "var(--text-muted)", letterSpacing: "0.06em" }}>4D AREA</div>
+          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>Dynamic area</div>
           <div className="mono" style={{ fontWeight: 600, color: "var(--text-primary)" }}>
             {Math.round(currentAreaKm2).toLocaleString()} km²
           </div>
         </div>
         <div>
-          <div style={{ fontSize: 9, color: "var(--text-muted)", letterSpacing: "0.06em" }}>STATIC BOX</div>
+          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>Static area</div>
           <div className="mono" style={{ fontWeight: 600, color: "var(--text-secondary)" }}>
             {sim ? `${Math.round(sim.economics.static_area_km2).toLocaleString()} km²` : "--"}
           </div>
         </div>
         <div>
-          <div style={{ fontSize: 9, color: "var(--text-muted)", letterSpacing: "0.06em" }}>PLUME</div>
+          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>Debris volumes</div>
           <div className="mono" style={{ fontWeight: 600, color: "var(--text-secondary)" }}>
             {currentFrags} pts
           </div>

@@ -64,8 +64,8 @@ flowchart LR
    - Optional operator approval workflow (`Key: A`): altitude bands pause in `READY` status when `Pc` clears target safety limits until an authorized controller clicks **Approve Release** or **Hold +10m**, updating active 3D hazard strata and airline ROI in real time.
 
 5. **3D Terrain Corridor ↔ Automatic Earth Globe + Orbital Space Domain (ATM + STM)**
-   - Zoom out (`zoom <= 3.7` or `Key: G`) to morph smoothly into a 3D Earth Globe with live CelesTrak / NORAD LEO orbits (`ISS`, `Tiangong`, `Hubble`, `Sentinel-2A`, Starlink mesh, tracked debris), pyramidal sensor swath cones, closest-approach **CDM screening**, and playable **PDAM +0.5 m/s Δv** orbital avoidance burns.
-   - Built-in **Cape Canaveral Range (`cape_canaveral_abort`)**, **Caribbean**, **Iberia**, and **Drop-Pin Anywhere** global scenarios, plus **Follow-Jet 3D Chase Camera (`Key: C`)** and **Digital NOTAM / AIXM GeoJSON / Executive Brief** export.
+   - Zoom out (`zoom <= 3.7` or `Key: G`) to morph smoothly into a 3D Earth Globe with live CelesTrak / NORAD LEO orbits (`ISS`, `Tiangong`, `Hubble`, `Sentinel-2A`, Starlink mesh, tracked debris), pyramidal sensor swath cones, closest-approach screening against the debris path, and an avoidance manoeuvre that raises the closest satellite's orbit 34 km (Δv from a Hohmann transfer, about 19 m/s in LEO).
+   - Built-in **Cape Canaveral Range (`cape_canaveral_abort`)**, **Caribbean**, **Iberia**, and **Drop-Pin Anywhere** global scenarios, plus **Follow-Jet 3D Chase Camera (`Key: C`)** and **NOTAM / GeoJSON / summary report** export.
 
 ---
 
@@ -99,16 +99,16 @@ cd frontend && npm run build
 
 ---
 
-## Live Pitch Hotkeys
+## Keyboard shortcuts
 
 | Key | Action |
 | :--- | :--- |
-| `1` / `2` / `3` | Switch **4D-DAOS** / **Static NOTAM** / **Compare** |
-| `Space` | Play / Pause 4D timeline |
-| `H` | Horizon `78°` broadside 4D view |
-| `G` | Toggle **3D Earth Globe** + LEO space view |
-| `S` | Toggle LEO satellites & orbital debris layers |
-| `A` | Toggle **ANSP Human Release Authority Gate** |
-| `C` | Follow selected aircraft in **3D Chase Cam** |
-| `F` | Zen Focus Mode (maximize 3D canvas) |
-| `?` | Open Keyboard Shortcuts & 3-Minute Pitch Guide |
+| `1` / `2` / `3` | Dynamic / static / compare view |
+| `Space` | Play or pause |
+| `H` | Side-on view |
+| `G` | Globe |
+| `S` | Satellites and tracked debris |
+| `A` | Require controller approval before a band reopens |
+| `C` | Follow the selected flight |
+| `F` | Hide panels |
+| `?` | Keyboard shortcuts and a suggested walkthrough |

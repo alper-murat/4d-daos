@@ -8,7 +8,6 @@ import {
   PanelLeftClose,
   Plane,
   RefreshCw,
-  ShieldCheck,
   Wind,
 } from "lucide-react";
 import type {
@@ -88,14 +87,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       <div className="rail-header-wrap">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <span style={{ fontWeight: 600, fontSize: 11, letterSpacing: "0.06em", color: "var(--text-secondary)" }}>
-              MISSION CONTROL
+            <span style={{ fontWeight: 600, fontSize: 12.5, color: "var(--text-primary)" }}>
+              Controls
             </span>
-            {sim && (
-              <span className="badge badge-cyan mono">
-                {sim.engine_metrics.compute_time_ms} ms
-              </span>
-            )}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             {loading && <RefreshCw size={12} color="#a1a1aa" className="spin" />}
@@ -110,19 +104,19 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             className={`rail-tab ${tab === "mission" ? "active" : ""}`}
             onClick={() => setTab("mission")}
           >
-            Mission
+            Setup
           </button>
           <button
             className={`rail-tab ${tab === "whatif" ? "active" : ""}`}
             onClick={() => setTab("whatif")}
           >
-            What-If
+            What-if
           </button>
           <button
             className={`rail-tab ${tab === "altitudes" ? "active" : ""}`}
             onClick={() => setTab("altitudes")}
           >
-            Altitudes
+            Bands
           </button>
         </div>
       </div>
@@ -132,7 +126,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         <>
           <div className="section-card">
             <div className="section-title">
-              <span>Dispersion Engine</span>
+              <span>Engine</span>
               <Cpu size={12} color="#71717a" />
             </div>
             <div className="seg-group">
@@ -140,15 +134,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 className={`seg-btn ${request.engine === "surrogate" ? "active" : ""}`}
                 onClick={() => setEngine("surrogate")}
               >
-                ML Surrogate
-                <span className="seg-sub">Real-Time Conformal</span>
+                ML surrogate
+                <span className="seg-sub">Fast, calibrated</span>
               </button>
               <button
                 className={`seg-btn ${request.engine === "monte_carlo" ? "active" : ""}`}
                 onClick={() => setEngine("monte_carlo")}
               >
-                3-DOF Physics
-                <span className="seg-sub">{request.num_fragments} Frags</span>
+                Monte Carlo
+                <span className="seg-sub">{request.num_fragments.toLocaleString()} fragments</span>
               </button>
             </div>
             {sim && (
@@ -163,35 +157,37 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 }}
               >
                 <div>
-                  <div style={{ color: "var(--text-muted)", fontSize: 9.5 }}>SPEEDUP</div>
+                  <div style={{ color: "var(--text-muted)", fontSize: 10.5 }}>Speed</div>
                   <div className="mono" style={{ fontWeight: 600, color: "var(--text-primary)" }}>
-                    {sim.engine_metrics.speedup_factor}× vs MC
+                    {sim.engine_metrics.engine_used === "surrogate"
+                      ? `${sim.engine_metrics.speedup_factor}× faster`
+                      : `${Math.round(sim.engine_metrics.compute_time_ms)} ms`}
                   </div>
                 </div>
                 <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", color: "var(--text-muted)", fontSize: 9.5 }}>
-                    <span>CONFORMAL</span>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", color: "var(--text-muted)", fontSize: 10.5 }}>
+                    <span>Coverage</span>
                     <button
                       onClick={onOpenValidation}
                       style={{
                         border: "1px solid var(--border-subtle)",
                         background: "var(--bg-card)",
                         color: "var(--text-secondary)",
-                        fontSize: 9,
+                        fontSize: 10,
                         padding: "1px 5px",
                         borderRadius: 3,
                         cursor: "pointer",
                       }}
-                      title="Open Conformal AI Calibration & Safety Proof"
+                      title="How the surrogate's margin was calibrated"
                     >
-                      AI Proof
+                      Details
                     </button>
                   </div>
                   <div className="mono" style={{ fontWeight: 600, color: "var(--text-primary)" }}>
                     {sim.engine_metrics.conformal_coverage_pct !== null
-                      ? `${sim.engine_metrics.conformal_coverage_pct}% held-out`
-                      : "Reference MC"}{" "}
-                    (±{sim.engine_metrics.conformal_margin_km}km)
+                      ? `${sim.engine_metrics.conformal_coverage_pct}%`
+                      : "Reference"}{" "}
+                    · ±{Math.round(sim.engine_metrics.conformal_margin_km)} km
                   </div>
                 </div>
                 {sim.engine_metrics.engine_note && (
@@ -205,7 +201,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
           <div className="section-card">
             <div className="section-title">
-              <span>Global & Live Feeds</span>
+              <span>Location & data</span>
               <Globe size={12} color="#71717a" />
             </div>
 
@@ -216,10 +212,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               <Crosshair size={13} />
               <span>
                 {dropPinMode
-                  ? "Click Map to Drop Pin (Esc)"
+                  ? "Click the map to place it (Esc)"
                   : request.scenario_id === "custom_global"
-                  ? "Relocate Global Breakup Pin"
-                  : "Drop Breakup Pin Anywhere"}
+                  ? "Move breakup point"
+                  : "Place breakup on map"}
               </span>
             </button>
 
@@ -238,14 +234,14 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5 }}>
-                    <span style={{ color: "var(--text-secondary)", fontWeight: 600 }}>CUSTOM PIN</span>
+                    <span style={{ color: "var(--text-secondary)", fontWeight: 600 }}>Breakup point</span>
                     <span className="mono" style={{ color: "var(--text-primary)" }}>
                       {request.custom_breakup_lat.toFixed(2)}°, {request.custom_breakup_lon.toFixed(2)}°
                     </span>
                   </div>
                   <div className="slider-row">
                     <div className="slider-label">
-                      <span>Trajectory Heading</span>
+                      <span>Heading</span>
                       <span className="mono">{(request.custom_heading_deg ?? 85).toFixed(0)}°</span>
                     </div>
                     <input
@@ -272,7 +268,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 <Wind size={13} />
               )}
               <span>
-                {request.use_live_wind ? "Live Open-Meteo Wind: ON" : "Fetch Live Wind (Open-Meteo)"}
+                {request.use_live_wind ? "Live wind on (Open-Meteo)" : "Use live wind (Open-Meteo)"}
               </span>
             </button>
 
@@ -286,7 +282,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 <Plane size={13} />
               )}
               <span>
-                {request.use_live_flights ? "Live OpenSky ADS-B: ON" : "Fetch Live Flights (OpenSky)"}
+                {request.use_live_flights ? "Live traffic on (OpenSky)" : "Use live traffic (OpenSky)"}
               </span>
             </button>
 
@@ -302,13 +298,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               }}
             >
               <span className="mono">
-                World: {globalStats.shown.toLocaleString()} / {globalStats.total.toLocaleString()}
+                World traffic: {globalStats.shown.toLocaleString()} of {globalStats.total.toLocaleString()}
               </span>
               <button
                 className="rail-collapse-btn"
                 style={{ width: 20, height: 20 }}
                 onClick={onRefreshGlobal}
-                title="Refresh OpenSky World Snapshot"
+                title="Refresh the OpenSky snapshot"
               >
                 <RefreshCw size={10} />
               </button>
@@ -323,13 +319,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               }}
             >
               <span className="mono">
-                Space: {spaceStats.count} · {spaceStats.source}
+                Satellites: {spaceStats.count} · {spaceStats.source}
               </span>
               <button
                 className="rail-collapse-btn"
                 style={{ width: 20, height: 20 }}
                 onClick={onRefreshSpace}
-                title="Refresh Live CelesTrak GP Orbits"
+                title="Refresh CelesTrak orbits"
               >
                 <RefreshCw size={10} />
               </button>
@@ -344,7 +340,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 9.5, color: "var(--text-muted)" }}>
-                <span style={{ fontWeight: 600, letterSpacing: "0.06em" }}>SENSOR FUSION</span>
+                <span style={{ fontWeight: 600, color: "var(--text-secondary)" }}>Tracking sensors</span>
                 <span
                   className="mono"
                   style={{
@@ -356,18 +352,14 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                         : "#fca5a5",
                   }}
                 >
-                  {activeSensorCount === 3
-                    ? "3/3 LOCKED"
-                    : activeSensorCount >= 1
-                    ? "DEGRADED"
-                    : "FAIL-SAFE"}
+                  {activeSensorCount === 0 ? "no track" : `${activeSensorCount} of 3 locked`}
                 </span>
               </div>
               <div className="seg-3">
                 {(
                   [
-                    ["operator_telemetry", "Op. Telem"],
-                    ["primary_radar", "ATC Radar"],
+                    ["operator_telemetry", "Telemetry"],
+                    ["primary_radar", "Radar"],
                     ["space_ir", "Space IR"],
                   ] as const
                 ).map(([key, label]) => {
@@ -430,13 +422,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       {tab === "whatif" && (
         <div className="section-card">
           <div className="section-title">
-            <span>Atmospheric & Safety Parameters</span>
+            <span>What-if inputs</span>
             <Activity size={12} color="#71717a" />
           </div>
 
           <div className="slider-row">
             <div className="slider-label">
-              <span>Jet Stream Wind Speed</span>
+              <span>Wind speed</span>
               <span className="mono">{request.wind_speed_multiplier.toFixed(2)}×</span>
             </div>
             <input
@@ -453,7 +445,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
           <div className="slider-row">
             <div className="slider-label">
-              <span>Wind Vector Shift</span>
+              <span>Wind direction shift</span>
               <span className="mono">
                 {request.wind_dir_offset_deg >= 0 ? "+" : ""}
                 {request.wind_dir_offset_deg.toFixed(0)}°
@@ -473,7 +465,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
           <div className="slider-row">
             <div className="slider-label">
-              <span>Breakup Altitude</span>
+              <span>Breakup altitude</span>
               <span className="mono">{request.breakup_alt_km.toFixed(0)} km</span>
             </div>
             <input
@@ -490,7 +482,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
           <div className="slider-row">
             <div className="slider-label">
-              <span>Dispersion Uncertainty</span>
+              <span>Uncertainty</span>
               <span className="mono">
                 {request.uncertainty_scale.toFixed(2)}×
                 {metrics && Math.abs(metrics.effective_uncertainty_scale - request.uncertainty_scale) > 0.005
@@ -512,16 +504,16 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
           <div className="slider-row" style={{ paddingTop: 4 }}>
             <div className="slider-label">
-              <span>Safety Threshold (Max Pc)</span>
+              <span>Risk target (max Pc per flight)</span>
               <span className="mono" style={{ color: "var(--text-primary)" }}>
                 {request.risk_threshold_pc.toExponential(0)}
               </span>
             </div>
             <div className="seg-3">
               {[
-                { val: 1e-6, label: "10⁻⁶", sub: "Relaxed" },
-                { val: 1e-7, label: "10⁻⁷", sub: "FAA Std" },
-                { val: 1e-8, label: "10⁻⁸", sub: "Ultra-Safe" },
+                { val: 1e-6, label: "10⁻⁶", sub: "Looser" },
+                { val: 1e-7, label: "10⁻⁷", sub: "Default" },
+                { val: 1e-8, label: "10⁻⁸", sub: "Stricter" },
               ].map((opt) => (
                 <button
                   key={opt.val}
@@ -544,7 +536,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       {tab === "altitudes" && (
         <div className="section-card">
           <div className="section-title">
-            <span>Top-Down Altitude Cascade</span>
+            <span>Band reopening</span>
             <Layers size={12} color="#71717a" />
           </div>
           <div
@@ -559,18 +551,18 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             }}
           >
             <div>
-              <div style={{ fontSize: 11, fontWeight: 600, color: "var(--text-primary)" }}>
-                ANSP Authority Gate
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--text-primary)" }}>
+                Controller approval
               </div>
-              <div style={{ fontSize: 9.5, color: "var(--text-muted)" }}>
-                Require human approval before reopening (Key: A)
+              <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                Keep each band closed until approved (A)
               </div>
             </div>
             <button
               className={`speed-pill ${authorityGateMode ? "active" : ""}`}
               onClick={onToggleAuthorityGate}
             >
-              {authorityGateMode ? "ON" : "AUTO"}
+              {authorityGateMode ? "On" : "Off"}
             </button>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -596,10 +588,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <div>
                       <div style={{ fontWeight: 600, fontSize: 11 }}>{band.band_label}</div>
-                      <div style={{ fontSize: 9.5, color: "var(--text-muted)" }}>
+                      <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
                         {band.first_active_min === null
-                          ? "Clear entire 60m window"
-                          : `Pc < target T+${effectiveReopen}m${extraHold > 0 ? ` (+${extraHold}m hold)` : ""}`}
+                          ? "Never affected"
+                          : `Reopens T+${effectiveReopen} min${extraHold > 0 ? ` (held ${extraHold} min)` : ""}`}
                       </div>
                     </div>
                     <span
@@ -607,7 +599,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                         awaitingApproval ? "badge-amber" : isHeld ? "badge-red" : "badge-green"
                       }`}
                     >
-                      {awaitingApproval ? "READY" : isHeld ? "HOLD" : "OPEN"}
+                      {awaitingApproval ? "Ready" : isHeld ? "Closed" : "Open"}
                     </span>
                   </div>
                   {band.first_active_min !== null && isHeld && (
@@ -618,34 +610,20 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                           style={{ color: "#86efac", borderColor: "rgba(34,197,94,0.35)" }}
                           onClick={() => onApproveBand(band.band_id)}
                         >
-                          Approve Release
+                          Approve
                         </button>
                       )}
                       <button
                         className="flight-tab"
                         onClick={() => onHoldBand(band.band_id)}
                       >
-                        Hold +10m
+                        Hold 10 min
                       </button>
                     </div>
                   )}
                 </div>
               );
             })}
-          </div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-              fontSize: 10.5,
-              color: "var(--text-muted)",
-              paddingTop: 6,
-              borderTop: "1px solid var(--border-subtle)",
-            }}
-          >
-            <ShieldCheck size={12} color="#22c55e" />
-            <span>Human-in-the-loop ANSP release authority</span>
           </div>
         </div>
       )}

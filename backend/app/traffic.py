@@ -319,9 +319,9 @@ def evaluate_traffic_and_economics(
             daos_status = "CLEAR"
             reroute_type = "NONE"
             reroute_note = (
-                "Avoided static closure via 4D time/altitude clearance"
+                "Filed route already passes clear of the debris"
                 if static_blocked
-                else "Outside hazard corridor"
+                else "Outside the hazard area"
             )
             daos_path = orig_path
             daos_delay_min = 0.0
@@ -398,9 +398,8 @@ def evaluate_traffic_and_economics(
                 cand_fl, daos_path, flight_risk_pc = best_vertical
                 daos_status = "REROUTED"
                 reroute_type = "VERTICAL_STEP"
-                direction = "Step-climb" if cand_fl > flight.cruise_fl else "Step-descend"
-                hemisphere = "RVSM-E" if eastbound else "RVSM-W"
-                reroute_note = f"{direction} FL{flight.cruise_fl}→FL{cand_fl} ({hemisphere}) around debris"
+                direction = "Climb" if cand_fl > flight.cruise_fl else "Descend"
+                reroute_note = f"{direction} FL{flight.cruise_fl}→FL{cand_fl} to pass the debris"
                 daos_delay_min = 0.8
                 daos_fuel_kg = abs(cand_fl - flight.cruise_fl) * 1.15
                 daos_rerouted_count += 1
@@ -429,11 +428,11 @@ def evaluate_traffic_and_economics(
                     reroute_type = "SPEED_SHIFT"
                     pct = int(round((spd_fac - 1.0) * 100))
                     if pct > 0:
-                        reroute_note = f"Mach +{pct * 0.005:.2f} speed-up (+{pct}%) ahead of plume"
+                        reroute_note = f"Speed +{pct}% to pass ahead of the debris"
                         daos_delay_min = 0.0
                         daos_fuel_kg = round(38.0 * (burn_kg_km / 2.8), 1)
                     else:
-                        reroute_note = f"Mach {pct * 0.005:.2f} slow-down ({pct}%) behind plume"
+                        reroute_note = f"Speed {pct}% to pass behind the debris"
                         daos_delay_min = round(abs(pct) * 0.45, 1)
                         daos_fuel_kg = round(18.0 * (burn_kg_km / 2.8), 1)
                     daos_rerouted_count += 1
@@ -476,8 +475,8 @@ def evaluate_traffic_and_economics(
                         off_km, daos_path, extra_km, flight_risk_pc = best_lateral
                         daos_status = "REROUTED"
                         reroute_type = "LATERAL_DETOUR"
-                        side = "L" if off_km > 0 else "R"
-                        reroute_note = f"Curved {abs(off_km):.0f} km {side} bank around slice (+{extra_km:.0f} km)"
+                        side = "left" if off_km > 0 else "right"
+                        reroute_note = f"{abs(off_km):.0f} km detour to the {side} (+{extra_km:.0f} km flown)"
                         daos_delay_min = round(extra_km / flight.speed_km_min, 1)
                         daos_fuel_kg = round(extra_km * burn_kg_km, 1)
                         daos_rerouted_count += 1
@@ -537,21 +536,21 @@ def evaluate_traffic_and_economics(
                             flight_risk_pc, hold_min, daos_path = best_ground
                             retreat = 0.0
                             is_ground = True
-                            reroute_note = f"Ground hold {hold_min:.0f}m at {flight.origin} before departure"
+                            reroute_note = f"Ground hold {hold_min:.0f} min at {flight.origin}"
                         elif best_hold is not None:
                             flight_risk_pc, hold_min, retreat, daos_path = best_hold
-                            reroute_note = f"ATC racetrack hold {hold_min:.0f}m for FL{flight.cruise_fl} reopening"
+                            reroute_note = f"Hold {hold_min:.0f} min until FL{flight.cruise_fl} reopens"
                             if retreat > 0:
-                                reroute_note = f"Vector back {retreat:.0f}m, " + reroute_note
+                                reroute_note = f"Turn back {retreat:.0f} min, then h" + reroute_note[1:]
                         elif least_bad is not None and least_bad[0] < unmitigated_pc:
                             flight_risk_pc, hold_min, retreat, daos_path = least_bad
                             reroute_note = (
-                                f"Best hold {hold_min:.0f}m still above Pc target · tactical ATC action required"
+                                f"Best hold ({hold_min:.0f} min) is still above the Pc target: needs controller action"
                             )
                         else:
                             # Nothing beats the filed route: keep it and flag it, never pick a worse path
                             flight_risk_pc, hold_min, retreat, daos_path = unmitigated_pc, 0.0, 0.0, orig_path
-                            reroute_note = "No 4D option meets Pc target · tactical ATC action required"
+                            reroute_note = "No option meets the Pc target: needs controller action"
                         daos_delay_min = hold_min + 2.0 * retreat
                         daos_fuel_kg = 0.0 if is_ground else (hold_min + 2.0 * retreat) * 6.5 * burn_kg_km * 0.55
                         daos_held_count += 1

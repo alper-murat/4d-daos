@@ -43,13 +43,13 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <ShieldCheck size={17} color="#22c55e" />
+            <ShieldCheck size={17} color="#a1a1aa" />
             <div>
               <div style={{ fontWeight: 600, fontSize: 14, color: "var(--text-primary)" }}>
-                Split Conformal AI Validation &amp; Calibration Proof
+                Surrogate calibration
               </div>
               <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                Empirical boundary coverage vs. 3-DOF Monte Carlo ground truth
+                How often the surrogate's volumes contain the Monte Carlo debris, on runs it never saw
               </div>
             </div>
           </div>
@@ -60,7 +60,7 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
 
         {loading || !validation ? (
           <div style={{ padding: 28, textAlign: "center", color: "var(--text-secondary)" }}>
-            Loading conformal calibration bundle...
+            Loading…
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -75,25 +75,25 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
               }}
             >
               <div className="telemetry-cell">
-                <div className="telemetry-cell-label">Empirical Coverage</div>
+                <div className="telemetry-cell-label">Measured coverage</div>
                 <div className="telemetry-cell-val mono" style={{ color: "#86efac" }}>
                   {validation.empirical_coverage_pct.toFixed(1)}%
                 </div>
               </div>
               <div className="telemetry-cell">
-                <div className="telemetry-cell-label">Nominal Target</div>
+                <div className="telemetry-cell-label">Target</div>
                 <div className="telemetry-cell-val mono">
                   {validation.target_coverage_pct.toFixed(1)}%
                 </div>
               </div>
               <div className="telemetry-cell">
-                <div className="telemetry-cell-label">Speedup vs MC</div>
+                <div className="telemetry-cell-label">Speedup vs Monte Carlo</div>
                 <div className="telemetry-cell-val mono">
                   {sim ? `${sim.engine_metrics.speedup_factor}×` : "--"}
                 </div>
               </div>
               <div className="telemetry-cell">
-                <div className="telemetry-cell-label">Live Max Pc</div>
+                <div className="telemetry-cell-label">Highest flight Pc now</div>
                 <div
                   className="telemetry-cell-val mono"
                   style={{ color: !sim || sim.economics.risk_compliant ? "#86efac" : "#f87171" }}
@@ -114,9 +114,9 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
                 }}
               >
                 <div className="section-title" style={{ marginBottom: 6 }}>
-                  <span>Conformal Reliability Curve</span>
+                  <span>Target vs measured coverage</span>
                   <span className="mono">
-                    held-out N={validation.n_test_slices.toLocaleString()}
+                    {validation.n_test_slices.toLocaleString()} test slices
                   </span>
                 </div>
                 <svg width="100%" viewBox={`0 0 ${chartW} ${chartH}`} style={{ display: "block" }}>
@@ -193,7 +193,7 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
                 }}
               >
                 <div className="section-title" style={{ marginBottom: 8 }}>
-                  <span>Calibrated Margin Quantiles (q̂)</span>
+                  <span>Calibrated margin by band</span>
                   <span className="mono">km</span>
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
@@ -220,7 +220,7 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
                   })}
                 </div>
                 <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 8 }}>
-                  q̂ is the split-conformal 95% margin from calibration runs; coverage is measured on separate held-out runs. Margins scale up with wind uncertainty and stricter Pc targets, never below q̂.
+                  Each margin is the split-conformal 95% quantile from calibration runs; coverage is measured on separate test runs. Runtime margins grow with uncertainty and stricter Pc targets, and never go below these.
                 </div>
               </div>
             </div>

@@ -967,10 +967,10 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               setHoverInfo({
                 x: info.x,
                 y: info.y,
-                title: `${cs} (${country}) · Live Global ADS-B`,
+                title: `${cs} (${country}) · live traffic`,
                 lines: [
                   `Altitude: FL${fl} (${Math.round(altM).toLocaleString()} m)`,
-                  `Ground Speed: ${kt} kt · Heading: ${Math.round(trk)}°`,
+                  `${kt} kt · heading ${Math.round(trk)}°`,
                 ],
               });
             } else {
@@ -1028,11 +1028,11 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               setHoverInfo({
                 x: info.x,
                 y: info.y,
-                title: "Conventional Static NOTAM (SFC–FL450)",
+                title: "Static closure (surface to FL450)",
                 lines: [
                   `Area: ${info.object.area.toLocaleString()} km²`,
-                  "Held closed 0–60 min across all altitudes",
-                  `Flights Blocked: ${sim.economics.static_blocked_flights}`,
+                  "Closed for the whole hour at every level",
+                  `Flights blocked: ${sim.economics.static_blocked_flights}`,
                 ],
               });
             } else {
@@ -1169,11 +1169,11 @@ export const MapViewport: React.FC<MapViewportProps> = ({
                 setHoverInfo({
                   x: info.x,
                   y: info.y,
-                  title: `4D Hazard Slice · ${sl.band_label}`,
+                  title: `Debris volume · ${sl.band_label}`,
                   lines: [
                     `Window: T+${sl.time_min}–T+${Math.min(60, sl.time_min + 2)} min`,
-                    `Area: ${sl.area_km2.toLocaleString()} km² (±${sl.conformal_margin_km} km buffer)`,
-                    `Active Debris: ${sl.active_fragments} fragments`,
+                    `Area: ${sl.area_km2.toLocaleString()} km² (incl. ±${Math.round(sl.conformal_margin_km)} km margin)`,
+                    `Fragments: ${sl.active_fragments}`,
                     `Pc per minute inside: ${sl.peak_risk_pc.toExponential(1)} · at edge: ${sl.boundary_risk_pc.toExponential(1)}`,
                   ],
                 });
@@ -1430,7 +1430,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             const f = d.flight;
             if (d.climbDir) return `${f.callsign} FL${fl}${d.climbDir}`;
             if (f.reroute_type === "LATERAL_DETOUR") return `${f.callsign} DETOUR`;
-            if (f.reroute_type === "SPEED_SHIFT") return `${f.callsign} MACH`;
+            if (f.reroute_type === "SPEED_SHIFT") return `${f.callsign} SPEED`;
             if (f.daos_status === "HELD") return `${f.callsign} HOLD`;
             return `${f.callsign} FL${fl}`;
           },
@@ -1516,10 +1516,10 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               y: info.y,
               title: `${f.callsign} (${f.aircraft_type}) · ${f.origin} → ${f.destination}`,
               lines: [
-                `Cruise FL${f.cruise_fl} · Static: ${f.static_status} · 4D-DAOS: ${f.daos_status}`,
+                `FL${f.cruise_fl} · static: ${f.static_status.toLowerCase()} · dynamic: ${f.daos_status.toLowerCase()}`,
                 f.reroute_note,
-                `Risk: ${f.unmitigated_risk_pc.toExponential(1)} → ${f.max_risk_pc.toExponential(1)}`,
-                `Saved: ${f.delay_saved_min} min · $${f.cost_saved_usd.toLocaleString()}`,
+                `Pc: ${f.unmitigated_risk_pc.toExponential(1)} unmitigated → ${f.max_risk_pc.toExponential(1)}`,
+                `Saved vs static: ${f.delay_saved_min} min · $${f.cost_saved_usd.toLocaleString()}`,
               ],
             });
           } else {
@@ -2120,8 +2120,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             y: info.y,
             title: `${s.obj.name} · ${s.obj.operator}`,
             lines: [
-              `LEO Shell: ${Math.round(s.obj.altKm)} km · Incl: ${s.obj.inclinationDeg.toFixed(1)}°`,
-              `Orbital Velocity: ${s.speedKmS.toFixed(2)} km/s · Period: ${s.obj.periodMin.toFixed(1)} min`,
+              `Altitude ${Math.round(s.obj.altKm)} km · inclination ${s.obj.inclinationDeg.toFixed(1)}°`,
+              `${s.speedKmS.toFixed(2)} km/s · period ${s.obj.periodMin.toFixed(1)} min`,
               s.obj.riskNote,
             ],
           });
@@ -2248,7 +2248,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             getPixelOffset: [0, -26],
             getText: (d) =>
               d.obj.id === "DEB-1-1"
-                ? "LEO DEBRIS SHELL"
+                ? "Debris shell"
                 : `${d.obj.id} · ${Math.round(d.obj.altKm)}km`,
             getSize: 9.5,
             getColor: (d) =>

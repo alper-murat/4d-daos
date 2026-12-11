@@ -40,6 +40,17 @@ import type {
   ViewMode,
 } from "./types";
 
+// Collision-avoidance manoeuvre on the globe: a Hohmann raise of a circular orbit.
+// Total Δv for a small raise Δa is about v·Δa / (2r).
+const PDAM_RAISE_KM = 34;
+const EARTH_MU_KM3_S2 = 398600.4418;
+const EARTH_RADIUS_KM = 6378.137;
+const pdamDeltaV = (altKm: number): number => {
+  const r = EARTH_RADIUS_KM + altKm;
+  const v = Math.sqrt(EARTH_MU_KM3_S2 / r);
+  return Math.round((v * PDAM_RAISE_KM * 1000) / (2 * r));
+};
+
 const ALL_SENSORS_LOCKED: SensorLocks = {
   operator_telemetry: true,
   primary_radar: true,
@@ -62,16 +73,16 @@ const DEFAULT_REQUEST: SimulationRequest = {
 
 const DEMO_STEPS = [
   {
-    title: "1 / 3 · The Problem: Monolithic Static Closures",
-    body: "Conventional NOTAMs lock the entire column SFC–FL450 for 60 minutes, blocking commercial corridors regardless of altitude or time.",
+    title: "1 of 3 · Today: one static closure",
+    body: "A conventional NOTAM closes every level from the surface to FL450 for the whole hour, so every flight through the box is blocked.",
   },
   {
-    title: "2 / 3 · The 4D Unlock: Top-Down Reopening",
-    body: "At T+36m, upper cruise bands (FL360–FL450) have reopened. Jets fly safely overhead while debris descends through lower altitudes.",
+    title: "2 of 3 · Close only where the debris is",
+    body: "By T+36 min the debris has fallen below the cruise levels, so FL360–FL450 reopen while the lower bands stay closed.",
   },
   {
-    title: "3 / 3 · Real-Time Conformal AI (< 15 ms)",
-    body: "Under strong jet-stream shear (1.8×) and high uncertainty (1.9×) at strict Pc < 10⁻⁸, the ML surrogate expands conformal margins live.",
+    title: "3 of 3 · Worse conditions, wider margins",
+    body: "Stronger winds (1.8×), more uncertainty (1.9×) and a stricter 10⁻⁸ target: the surrogate re-runs in about 40 ms and the safety margins grow.",
   },
 ];
 
@@ -139,7 +150,7 @@ export const App: React.FC = () => {
   const [pdamManeuvers, setPdamManeuvers] = useState<
     Record<
       string,
-      { deltaVMs: number; altBoostKm: number; phaseShiftDeg: number; fuelKg: number }
+      { deltaVMs: number; altBoostKm: number; phaseShiftDeg: number }
     >
   >({});
 
@@ -360,7 +371,7 @@ export const App: React.FC = () => {
     );
     if (crossed) {
       setReopenToast(
-        `${crossed.band_label} REOPENED · Corridor cleared at T+${crossed.reopen_min}m`
+        `${crossed.band_label} reopened at T+${crossed.reopen_min} min`
       );
     }
   }, [currentTimeMin, isPlaying, sim]);
@@ -590,7 +601,7 @@ export const App: React.FC = () => {
         ...obj,
         altKm: obj.altKm + burn.altBoostKm,
         phase0Deg: (obj.phase0Deg + burn.phaseShiftDeg) % 360,
-        riskNote: `PDAM Burn Active (+${burn.deltaVMs.toFixed(1)} m/s Δv · Orbit Raised +${burn.altBoostKm} km · ${burn.fuelKg} kg propellant)`,
+        riskNote: `Avoidance manoeuvre: orbit raised ${burn.altBoostKm} km (about ${burn.deltaVMs} m/s total Δv)`,
       };
     });
     return { effectiveSpaceCatalog: updated, pdamGhostObjects: ghosts };
@@ -606,14 +617,14 @@ export const App: React.FC = () => {
       return {
         ...prev,
         [assetId]: {
-          deltaVMs: 0.5,
-          altBoostKm: 34,
+          deltaVMs: pdamDeltaV(spaceCatalog.find((o) => o.id === assetId)?.altKm ?? 420),
+          altBoostKm: PDAM_RAISE_KM,
+          // Along-track separation the raised orbit builds up over the following hours
           phaseShiftDeg: 18,
-          fuelKg: 4.2,
         },
       };
     });
-  }, []);
+  }, [spaceCatalog]);
 
   return (
     <div className="app-shell">
@@ -684,13 +695,13 @@ export const App: React.FC = () => {
       {focusMode && sim && (
         <div className="zen-kpi-pill glass-panel mono">
           <span style={{ color: "#22c55e", fontWeight: 600 }}>
-            {sim.economics.volume_hours_saved_pct}% SAVED
+            {sim.economics.volume_hours_saved_pct}% airspace freed
           </span>
           <span style={{ color: "#f4f4f5", fontWeight: 600 }}>
             ${sim.economics.total_economic_savings_usd.toLocaleString()}
           </span>
           <span style={{ color: "#a1a1aa" }}>
-            {sim.economics.flights_kept_operational}/{sim.economics.static_blocked_flights} flights
+            {sim.economics.flights_kept_operational} of {sim.economics.static_blocked_flights} kept moving
           </span>
           <span style={{ color: "#d4d4d8" }}>
             Pc {sim.economics.max_aircraft_risk_pc.toExponential(1)}
@@ -703,20 +714,21 @@ export const App: React.FC = () => {
         <div className="reopen-toast" style={{ pointerEvents: "auto", gap: 10 }}>
           <span className="status-dot" style={{ width: 6, height: 6, background: "#eab308" }} />
           <span className="mono">
-            {pendingBand.band_label} READY (Pc &lt; target)
+            {pendingBand.band_label} is below the risk target</span>
+          <span style={{ color: "var(--text-muted)" }}>Reopen?
           </span>
           <button
             className="speed-pill active"
             style={{ color: "#86efac", borderColor: "rgba(34,197,94,0.4)" }}
             onClick={() => handleApproveBand(pendingBand.band_id)}
           >
-            Approve Release
+            Approve
           </button>
           <button
             className="speed-pill"
             onClick={() => handleHoldBand(pendingBand.band_id)}
           >
-            Hold +10m
+            Hold 10 min
           </button>
         </div>
       ) : (
@@ -741,12 +753,12 @@ export const App: React.FC = () => {
           }}
         >
           <span style={{ fontSize: 12, fontWeight: 600, color: "#fda4af" }}>
-            Click anywhere on Earth to trigger a live 4D-DAOS breakup simulation (Esc to cancel)
+            Click the map to place the breakup (Esc to cancel)
           </span>
           <button
             className="rail-collapse-btn"
             onClick={() => setDropPinMode(false)}
-            title="Cancel Pin Mode"
+            title="Cancel"
           >
             <X size={12} />
           </button>
@@ -763,7 +775,7 @@ export const App: React.FC = () => {
             <button
               className="rail-collapse-btn"
               onClick={() => applyDemoStep(null)}
-              title="Exit Tour"
+              title="Exit tour"
             >
               <X size={12} />
             </button>
@@ -864,7 +876,7 @@ export const App: React.FC = () => {
           onClick={() => setRightOpen(true)}
         >
           <PanelRightOpen size={13} color="#a1a1aa" />
-          <span>Impact</span>
+          <span>Results</span>
         </button>
       )}
 
@@ -911,8 +923,8 @@ export const App: React.FC = () => {
         >
           <span>
             {conjunctionAlert
-              ? `ORBITAL GLOBE · CDM: ${conjunctionAlert.assetId} ${conjunctionAlert.missDistanceKm} km · ${conjunctionAlert.status}`
-              : `ORBITAL GLOBE · ${spaceStats.count} LEO OBJECTS · ${spaceStats.source.toUpperCase()}`}
+              ? `Closest approach: ${conjunctionAlert.assetName}, ${conjunctionAlert.missDistanceKm} km (${conjunctionAlert.status.toLowerCase()})`
+              : `${spaceStats.count} tracked objects · ${spaceStats.source}`}
           </span>
           {(conjunctionAlert || Object.keys(pdamManeuvers).length > 0) && (
             <button
@@ -930,11 +942,11 @@ export const App: React.FC = () => {
                   Object.keys(pdamManeuvers)[0] ?? conjunctionAlert?.assetId;
                 if (targetId) handleExecutePdamBurn(targetId);
               }}
-              title="Simulate +0.5 m/s Orbital Debris Avoidance Burn (PDAM) and show pre-burn ghost orbit"
+              title={`Raise the satellite's orbit ${PDAM_RAISE_KM} km (two burns, about ${pdamDeltaV(conjunctionAlert?.altKm ?? 420)} m/s in total) and show its old orbit faded`}
             >
               {Object.keys(pdamManeuvers).length > 0
-                ? "PDAM Active (4.2 kg) · Reset"
-                : "PDAM +0.5 m/s"}
+                ? "Undo avoidance manoeuvre"
+                : `Raise orbit ${PDAM_RAISE_KM} km`}
             </button>
           )}
         </div>
@@ -948,29 +960,29 @@ export const App: React.FC = () => {
         >
           <span className="legend-item">
             <span className="legend-dot" style={{ background: "#10b981" }} />
-            4D-Clear
+            Clear
           </span>
           <span className="legend-item">
             <span className="legend-dot" style={{ background: "#fbbf24" }} />
-            4D Rerouted
+            Rerouted or held
           </span>
           <span className="legend-item">
             <span className="legend-dot" style={{ background: "#ef4444" }} />
-            Static Blocked
+            Blocked by static closure
           </span>
           <span className="legend-item">
             <span className="legend-dot" style={{ background: "#7dd3fc" }} />
-            World Live ADS-B
+            Other live traffic
           </span>
           {isGlobeMode && showSpaceLayer && (
             <>
               <span className="legend-item">
                 <span className="legend-dot" style={{ background: "#22d3ee" }} />
-                LEO Satellites
+                Satellites
               </span>
               <span className="legend-item">
                 <span className="legend-dot" style={{ background: "#fb7185" }} />
-                Orbital Debris
+                Tracked debris
               </span>
             </>
           )}
@@ -1018,8 +1030,8 @@ export const App: React.FC = () => {
           conjunctionAlert={conjunctionAlert}
           authoritySummary={
             authorityGateMode
-              ? "ANSP Human-in-the-Loop Release Gate (Active)"
-              : "Automated Pc < Threshold Top-Down Release Schedule"
+              ? "Each band reopens only after controller approval"
+              : "Bands reopen automatically once their Pc is below the target"
           }
           onClose={() => setNotamOpen(false)}
         />

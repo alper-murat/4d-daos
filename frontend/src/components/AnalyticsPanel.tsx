@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { FileText, PanelRightClose, Plane, ShieldAlert, Video, X } from "lucide-react";
+import { FileText, PanelRightClose, Video, X } from "lucide-react";
 import type { BandReopenInfo, FlightPathResult, SimulationResponse } from "../types";
 
 interface AnalyticsPanelProps {
@@ -16,6 +16,23 @@ interface AnalyticsPanelProps {
 }
 
 type FlightFilter = "all" | "saved" | "rerouted" | "blocked";
+
+const SUPERSCRIPT = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+const pow10 = (exp: number) => `10⁻${String(exp).replace(/\d/g, (d) => SUPERSCRIPT[Number(d)])}`;
+
+const STATUS_LABEL: Record<FlightPathResult["daos_status"], string> = {
+  CLEAR: "Clear",
+  REROUTED: "Rerouted",
+  HELD: "Held",
+};
+
+const ACTION_LABEL: Record<FlightPathResult["reroute_type"], string> = {
+  NONE: "No change",
+  VERTICAL_STEP: "Level change",
+  SPEED_SHIFT: "Speed change",
+  LATERAL_DETOUR: "Lateral detour",
+  HOLD_RELEASE: "Hold, then release",
+};
 
 const ReopenGanttChart: React.FC<{
   schedule: BandReopenInfo[];
@@ -146,19 +163,19 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
     <aside className="right-rail glass-panel">
       <div className="rail-header-wrap">
         <div className="section-title">
-          <span>Impact &amp; Dispatch</span>
+          <span>Results</span>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <button
               className={`badge ${!econ || econ.risk_compliant ? "badge-green" : "badge-red"}`}
               style={{ cursor: "pointer" }}
               onClick={onOpenValidation}
-              title="Computed aircraft Pc vs target · open validation details"
+              title="Highest computed per-flight Pc against the target"
             >
               {!econ || econ.risk_compliant
-                ? <>Pc &lt; 10⁻{riskCapExp} MET</>
-                : <>{econ.risk_violations} ABOVE 10⁻{riskCapExp}</>}
+                ? `All flights below ${pow10(riskCapExp)}`
+                : `${econ.risk_violations} above ${pow10(riskCapExp)}`}
             </button>
-            <button className="rail-collapse-btn" onClick={onCollapse} title="Hide Right Panel">
+            <button className="rail-collapse-btn" onClick={onCollapse} title="Hide panel">
               <PanelRightClose size={12} />
             </button>
           </div>
@@ -169,15 +186,15 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
       <div className="hero-impact-card">
         <div className="hero-stat-row">
           <div>
-            <div style={{ fontSize: 9.5, fontWeight: 600, color: "var(--text-muted)", letterSpacing: "0.06em" }}>
-              4D AIRSPACE SAVED
+            <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+              Airspace freed vs static closure
             </div>
             <div className="hero-pct mono">
               {econ ? `${adjustedSavings ? adjustedSavings.pct : econ.volume_hours_saved_pct}%` : "--"}
             </div>
           </div>
           <div style={{ textAlign: "right" }}>
-            <div style={{ fontSize: 9.5, color: "var(--text-muted)", letterSpacing: "0.06em" }}>NET SAVINGS</div>
+            <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>Est. airline savings</div>
             <div className="mono" style={{ fontSize: 16, fontWeight: 600, color: "var(--text-primary)" }}>
               {econ ? `$${(adjustedSavings ? adjustedSavings.usd : econ.total_economic_savings_usd).toLocaleString()}` : "--"}
             </div>
@@ -185,7 +202,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
         </div>
 
         {/* Visual Static vs 4D-DAOS Bar */}
-        <div className="hero-compare-bar" title="Green = Airspace kept operational vs Static closure">
+        <div className="hero-compare-bar" title="Share of the static closure's volume-hours that stay open">
           <div
             className="hero-compare-fill"
             style={{
@@ -206,9 +223,9 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
         >
           <span>
             <strong className="mono" style={{ color: "var(--text-primary)", fontWeight: 600 }}>
-              {econ ? `${econ.flights_kept_operational}/${econ.static_blocked_flights}` : "--"}
+              {econ ? `${econ.flights_kept_operational} of ${econ.static_blocked_flights}` : "--"}
             </strong>{" "}
-            flights kept moving
+            blocked flights kept moving
           </span>
           <span className="mono" style={{ color: "var(--text-muted)" }}>
             {econ ? `${econ.daos_rerouted_flights} rerouted` : ""}
@@ -219,25 +236,25 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
       {/* Hairline-Grid 2x2 Telemetry Strip */}
       <div className="telemetry-mini-grid">
         <div className="telemetry-cell">
-          <div className="telemetry-cell-label">Delay Saved</div>
+          <div className="telemetry-cell-label">Delay avoided</div>
           <div className="telemetry-cell-val mono">
             {econ ? `${Math.round(adjustedSavings ? adjustedSavings.delayMin : econ.delay_minutes_saved).toLocaleString()} min` : "--"}
           </div>
         </div>
         <div className="telemetry-cell">
-          <div className="telemetry-cell-label">CO₂ Avoided</div>
+          <div className="telemetry-cell-label">CO₂ avoided (est.)</div>
           <div className="telemetry-cell-val mono">
             {econ ? `${(econ.co2_saved_kg / 1000).toFixed(1)} t` : "--"}
           </div>
         </div>
         <div className="telemetry-cell">
-          <div className="telemetry-cell-label">Max Risk Pc</div>
+          <div className="telemetry-cell-label">Highest flight Pc</div>
           <div className="telemetry-cell-val mono">
             {econ ? econ.max_aircraft_risk_pc.toExponential(1) : "--"}
           </div>
         </div>
         <div className="telemetry-cell">
-          <div className="telemetry-cell-label">Compute</div>
+          <div className="telemetry-cell-label">Compute time</div>
           <div className="telemetry-cell-val mono">
             {sim ? `${sim.engine_metrics.compute_time_ms} ms` : "--"}
           </div>
@@ -256,15 +273,15 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
                 className={`speed-pill ${followFlight ? "active" : ""}`}
                 style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
                 onClick={onToggleFollowFlight}
-                title="Track behind jet in 3D Chase Camera (Key: C)"
+                title="Chase camera (C)"
               >
                 <Video size={10} />
-                <span>{followFlight ? "Following" : "Follow Jet"}</span>
+                <span>{followFlight ? "Following" : "Follow"}</span>
               </button>
               <button
                 className="rail-collapse-btn"
                 onClick={() => onSelectCallsign(null)}
-                title="Clear Selection"
+                title="Close"
                 style={{ width: 20, height: 20 }}
               >
                 <X size={11} />
@@ -276,12 +293,12 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, fontSize: 10 }}>
             <div style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.2)", padding: "4px 6px", borderRadius: 4 }}>
-              <div style={{ color: "#fca5a5", fontWeight: 600 }}>STATIC</div>
-              <div className="mono">{selectedFlight.static_status}</div>
+              <div style={{ color: "#fca5a5", fontWeight: 600 }}>Static closure</div>
+              <div>{selectedFlight.static_status === "BLOCKED" ? "Blocked" : "Not affected"}</div>
             </div>
             <div style={{ background: "rgba(34,197,94,0.08)", border: "1px solid rgba(34,197,94,0.2)", padding: "4px 6px", borderRadius: 4 }}>
-              <div style={{ color: "#86efac", fontWeight: 600 }}>4D-DAOS</div>
-              <div className="mono">{selectedFlight.reroute_type}</div>
+              <div style={{ color: "#86efac", fontWeight: 600 }}>Dynamic</div>
+              <div>{ACTION_LABEL[selectedFlight.reroute_type]}</div>
             </div>
           </div>
           <div style={{ fontSize: 10.5, color: "var(--text-secondary)" }}>{selectedFlight.reroute_note}</div>
@@ -309,7 +326,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
               </strong>
             </span>
             <span style={{ color: "var(--text-primary)", fontWeight: 600 }}>
-              +{selectedFlight.delay_saved_min}m · ${selectedFlight.cost_saved_usd.toLocaleString()}
+              {selectedFlight.delay_saved_min} min · ${selectedFlight.cost_saved_usd.toLocaleString()} saved
             </span>
           </div>
         </div>
@@ -318,7 +335,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
       {/* Top-Down Reopening Timeline Gantt */}
       <div className="section-card">
         <div className="section-title">
-          <span>Band Closure Timeline (T+0 → T+60m)</span>
+          <span>Band closures, T+0 to T+60 min</span>
         </div>
         {sim && (
           <ReopenGanttChart
@@ -331,11 +348,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
       {/* Flight Impact Inspector */}
       <div className="section-card" style={{ flex: 1, minHeight: 180 }}>
         <div className="section-title">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <Plane size={11} color="#71717a" />
-            Flight Inspector ({filteredFlights.length})
-          </span>
-          <ShieldAlert size={11} color="#71717a" />
+          <span>Flights ({filteredFlights.length})</span>
         </div>
 
         <div className="flight-tabs">
@@ -343,7 +356,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
             [
               ["all", "All"],
               ["blocked", "Blocked"],
-              ["saved", "4D-Clear"],
+              ["saved", "Unchanged"],
               ["rerouted", "Rerouted"],
             ] as [FlightFilter, string][]
           ).map(([id, label]) => (
@@ -386,7 +399,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
                       {f.origin}→{f.destination} · FL{f.cruise_fl}
                     </span>
                   </span>
-                  <span className={`badge ${badgeClass}`}>{f.daos_status}</span>
+                  <span className={`badge ${badgeClass}`}>{STATUS_LABEL[f.daos_status]}</span>
                 </div>
                 <div
                   style={{
@@ -413,7 +426,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
       <div style={{ padding: "10px 12px" }}>
         <button className="btn-action primary" onClick={onOpenNotam}>
           <FileText size={13} />
-          <span>Export Digital NOTAM / GeoJSON</span>
+          <span>Export NOTAM</span>
         </button>
       </div>
     </aside>

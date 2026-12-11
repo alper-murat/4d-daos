@@ -24,7 +24,10 @@ import { TopCommandBar } from "./components/TopCommandBar";
 import { ValidationModal } from "./components/ValidationModal";
 import { VerticalProfilePanel } from "./components/VerticalProfilePanel";
 import {
+  buildLaunchToOrbitArc,
   mapApiSpaceObjects,
+  propagateSpaceObject,
+  screenOrbitalConjunctions,
   SPACE_CATALOG,
   type SpaceObject,
 } from "./utils/spaceOrbits";
@@ -132,7 +135,6 @@ export const App: React.FC = () => {
     count: SPACE_CATALOG.length,
     source: "cached-gp-catalog",
   });
-  const [conjunctionAlert, setConjunctionAlert] = useState<ConjunctionAlert | null>(null);
 
   // Human-in-the-Loop ANSP Authority Release Gate
   const [authorityGateMode, setAuthorityGateMode] = useState<boolean>(false);
@@ -607,6 +609,23 @@ export const App: React.FC = () => {
     return { effectiveSpaceCatalog: updated, pdamGhostObjects: ghosts };
   }, [spaceCatalog, pdamManeuvers]);
 
+  // Closest approach between the catalog and the re-entry corridor. Derived here rather
+  // than reported up by the map's layer effect: that pushed a state update from an effect
+  // on most playback frames, which re-rendered App twice per frame and tripped React's
+  // "Maximum update depth exceeded" warning.
+  const conjunctionAlert = useMemo<ConjunctionAlert | null>(() => {
+    if (!sim || !showSpaceLayer || !isGlobeMode) return null;
+    const catalog = effectiveSpaceCatalog.length > 0 ? effectiveSpaceCatalog : SPACE_CATALOG;
+    return screenOrbitalConjunctions(
+      catalog.map((obj) => propagateSpaceObject(obj, currentTimeMin)),
+      buildLaunchToOrbitArc(
+        sim.scenario.breakup_lat,
+        sim.scenario.breakup_lon,
+        sim.scenario.heading_deg
+      )
+    );
+  }, [sim, showSpaceLayer, isGlobeMode, effectiveSpaceCatalog, currentTimeMin]);
+
   const handleExecutePdamBurn = useCallback((assetId: string) => {
     setPdamManeuvers((prev) => {
       if (prev[assetId]) {
@@ -656,7 +675,7 @@ export const App: React.FC = () => {
         followFlight={followFlight}
         onStopFollowFlight={() => setFollowFlight(false)}
         heldBandIds={heldBandIds}
-        onConjunctionChange={setConjunctionAlert}
+        conjunction={conjunctionAlert}
         pdamGhostObjects={pdamGhostObjects}
       />
 

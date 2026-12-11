@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
 import { MapboxOverlay } from "@deck.gl/mapbox";
+import { patchRasterTileAbortRace } from "../utils/maplibrePatches";
 import { IconLayer, PathLayer, PolygonLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
 import { SimpleMeshLayer } from "@deck.gl/mesh-layers";
 import { JET_MESH } from "../utils/jetMesh";
@@ -11,7 +12,6 @@ import {
   buildSpaceMotionTrail,
   createGlobeVisibilityTester,
   propagateSpaceObject,
-  screenOrbitalConjunctions,
   SPACE_CATALOG,
   type OrbitRingPath,
   type PropagatedSpaceObject,
@@ -345,7 +345,8 @@ interface MapViewportProps {
   followFlight: boolean;
   onStopFollowFlight: () => void;
   heldBandIds: string[];
-  onConjunctionChange?: (alert: ConjunctionAlert | null) => void;
+  /** Closest approach to the re-entry corridor, derived in App (drawn as a link line). */
+  conjunction: ConjunctionAlert | null;
   pdamGhostObjects?: SpaceObject[];
 }
 
@@ -535,7 +536,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   followFlight,
   onStopFollowFlight,
   heldBandIds,
-  onConjunctionChange,
+  conjunction,
   pdamGhostObjects,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -550,10 +551,6 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   const onCameraChangeRef = useRef<(p: number, b: number) => void>(onCameraChange);
   const onGlobeModeChangeRef = useRef<(g: boolean) => void>(onGlobeModeChange);
   const onStopFollowRef = useRef<() => void>(onStopFollowFlight);
-  const onConjunctionRef = useRef<((alert: ConjunctionAlert | null) => void) | undefined>(
-    onConjunctionChange
-  );
-  const prevConjKeyRef = useRef<string>("none");
   const isOrbitDraggingRef = useRef<boolean>(false);
   const isGlobeRef = useRef<boolean>(false);
   const [hoverInfo, setHoverInfo] = useState<HoverInfo | null>(null);
@@ -582,10 +579,6 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   }, [onStopFollowFlight]);
 
   useEffect(() => {
-    onConjunctionRef.current = onConjunctionChange;
-  }, [onConjunctionChange]);
-
-  useEffect(() => {
     terrainExagRef.current = terrainExaggeration;
   }, [terrainExaggeration]);
 
@@ -595,6 +588,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
+    patchRasterTileAbortRace();
 
     const initialStyle =
       mapThemeRef.current === "dark"
@@ -2058,14 +2052,6 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         );
       }
 
-      const conjunction = screenOrbitalConjunctions(propagatedAll, reentryArc);
-      const conjKey = conjunction
-        ? `${conjunction.assetId}|${conjunction.status}|${Math.round(conjunction.missDistanceKm / 10)}`
-        : "none";
-      if (conjKey !== prevConjKeyRef.current) {
-        prevConjKeyRef.current = conjKey;
-        onConjunctionRef.current?.(conjunction);
-      }
       if (
         conjunction &&
         conjunction.missDistanceKm < 1200 &&
@@ -2268,9 +2254,6 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           })
         );
       }
-    } else if (prevConjKeyRef.current !== "none") {
-      prevConjKeyRef.current = "none";
-      onConjunctionRef.current?.(null);
     }
 
     overlayRef.current.setProps({ layers: layers as never[] });
@@ -2295,7 +2278,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     showSpaceLayer,
     spaceCatalog,
     heldBandIds,
-      pdamGhostObjects,
+    pdamGhostObjects,
+    conjunction,
   ]);
 
   return (

@@ -71,7 +71,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     (sensors.operatorTelemetry ? 1 : 0) +
     (sensors.primaryRadar ? 1 : 0) +
     (sensors.spaceIr ? 1 : 0);
-  const snappedMin = Math.max(0, Math.min(60, Math.round(currentTimeMin / 2) * 2));
+  const snappedMin = Math.max(0, Math.min(60, Math.floor(currentTimeMin / 2) * 2));
   const activeSlicesNow = new Set(
     (sim?.hazard_slices ?? [])
       .filter((s) => s.time_min === snappedMin)

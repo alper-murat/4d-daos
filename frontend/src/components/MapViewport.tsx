@@ -720,7 +720,10 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   // Adjust 3D mountain terrain relief in real time without reloading tiles
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded() || isGlobeRef.current) return;
+    // Not gated on isStyleLoaded(): it stays false while any tile is still streaming,
+    // which silently dropped slider changes. setTerrain only needs the style itself;
+    // if that is mid-reload it throws, and the style.load handler re-applies terrainExagRef.
+    if (!map || isGlobeRef.current) return;
     try {
       if (map.getSource("terrain-dem")) {
         map.setTerrain(
@@ -906,7 +909,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   }, [followFlight, selectedCallsign, sim, currentTimeMin, viewMode, verticalScale]);
 
   const frameTimeDiscrete = useMemo(() => {
-    const snapped = Math.round(currentTimeMin / 2) * 2;
+    // Slices cover [t, t+2): floor, so a band clears exactly at its reopen_min
+    const snapped = Math.floor(currentTimeMin / 2) * 2;
     return Math.max(0, Math.min(60, snapped));
   }, [currentTimeMin]);
 
@@ -1299,7 +1303,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         updateTriggers: {
           getColor: [viewMode, selectedCallsign],
           getWidth: [selectedCallsign],
-          getPath: [viewMode],
+          getPath: [viewMode, verticalScale],
         },
       })
     );

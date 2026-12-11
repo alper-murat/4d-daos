@@ -22,7 +22,7 @@ export const VerticalProfilePanel: React.FC<VerticalProfilePanelProps> = ({
   selectedCallsign,
   onClose,
 }) => {
-  const snappedMin = Math.max(0, Math.min(60, Math.round(currentTimeMin / 2) * 2));
+  const snappedMin = Math.max(0, Math.min(60, Math.floor(currentTimeMin / 2) * 2));
 
   const projected = useMemo(() => {
     if (!sim) return null;

@@ -244,8 +244,20 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts (Space, 1/2/3, H, F, G, S, A, C, Escape)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      // Leave browser/OS shortcuts (Cmd+C, Ctrl+F, Cmd+1 …) alone
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Only real text entry swallows hotkeys; a focused slider or checkbox must not
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        const nonTextInputTypes = ["range", "checkbox", "radio", "button", "submit", "reset", "color"];
+        const isTextEntry =
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          target.isContentEditable ||
+          (tag === "INPUT" && !nonTextInputTypes.includes((target as HTMLInputElement).type));
+        if (isTextEntry) return;
+      }
 
       if (e.key === "Escape") {
         setDropPinMode(false);
@@ -305,7 +317,10 @@ export const App: React.FC = () => {
           setError((err as Error).message);
         }
       } finally {
-        setLoading(false);
+        // An aborted request must not clear the spinner of the newer one in flight
+        if (abortRef.current === ctrl) {
+          setLoading(false);
+        }
       }
     }, 90);
 
@@ -350,10 +365,16 @@ export const App: React.FC = () => {
       setReopenToast(
         `${crossed.band_label} REOPENED · Corridor cleared at T+${crossed.reopen_min}m`
       );
-      const tId = window.setTimeout(() => setReopenToast(null), 3200);
-      return () => window.clearTimeout(tId);
     }
   }, [currentTimeMin, isPlaying, sim]);
+
+  // Auto-dismiss the reopen toast. Kept in its own effect so per-frame clock
+  // updates don't cancel the timer.
+  useEffect(() => {
+    if (!reopenToast) return;
+    const tId = window.setTimeout(() => setReopenToast(null), 3200);
+    return () => window.clearTimeout(tId);
+  }, [reopenToast]);
 
   const handleUpdateRequest = useCallback((patch: Partial<SimulationRequest>) => {
     setRequest((prev) => ({ ...prev, ...patch }));

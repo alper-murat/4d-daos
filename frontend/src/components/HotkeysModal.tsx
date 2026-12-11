@@ -86,7 +86,7 @@ export const HotkeysModal: React.FC<HotkeysModalProps> = ({ onClose }) => {
           <div style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5 }}>
             1. Start in <strong style={{ color: "var(--text-primary)" }}>Compare (3)</strong> +{" "}
             <strong style={{ color: "var(--text-primary)" }}>Horizon (H)</strong> to contrast the monolithic red static NOTAM against top-down 4D slices.<br />
-            2. Toggle a <strong style={{ color: "var(--text-primary)" }}>Sensor Fusion</strong> feed off to prove fail-safe conformal expansion, and press <kbd className="kbd-cap mono">A</kbd> for human-in-the-loop release approval.<br />
+            2. Toggle a <strong style={{ color: "var(--text-primary)" }}>Sensor Fusion</strong> feed off: the backend re-fuses the remaining sensors and the hazard volumes widen, and press <kbd className="kbd-cap mono">A</kbd> for human-in-the-loop release approval.<br />
             3. Click any rerouted aircraft and press <kbd className="kbd-cap mono">C</kbd> to ride behind the 3D jet clearing the falling bolides.<br />
             4. Press <kbd className="kbd-cap mono">G</kbd> to zoom to the 3D Earth Globe and click <strong style={{ color: "var(--text-primary)" }}>PDAM +0.5 m/s</strong> to raise the closest satellite out of conjunction.
           </div>

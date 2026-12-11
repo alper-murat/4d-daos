@@ -34,6 +34,7 @@ from .models import (
 )
 from .notam import build_digital_notam
 from .physics import run_monte_carlo_dispersion
+from .sensors import fuse_uncertainty
 from .scenarios import (
     SCENARIOS,
     build_custom_scenario,
@@ -102,7 +103,6 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
         flights_override, flight_source = global_traffic_cache.extract_corridor_flights(
             lat, lon, max_flights=90, allow_synthetic_fallback=True
         )
-        use_surrogate = False
     else:
         scenario = get_scenario(req.scenario_id)
         if req.use_live_wind:
@@ -123,11 +123,29 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
         else:
             flights_override, flight_source = None, "cached-adsb-corridor"
 
-        use_surrogate = (
-            req.engine == "surrogate"
-            and surrogate_engine.is_loaded
-            and req.scenario_id in ("caribbean_breakup", "iberian_reentry")
+    # Sensor locks narrow (or widen) the breakup-state uncertainty both engines run with
+    fused = fuse_uncertainty(
+        req.uncertainty_scale,
+        req.sensors.model_dump() if req.sensors is not None else None,
+    )
+    u_eff = fused.effective_scale
+
+    # The surrogate is heading- and location-invariant, so it serves every scenario and any
+    # dropped pin, as long as the inputs (e.g. live winds) are inside its calibrated range.
+    engine_note: str | None = None
+    use_surrogate = False
+    if req.engine == "surrogate":
+        reason = surrogate_engine.out_of_domain(
+            scenario.summary,
+            wind_profile,
+            req.wind_speed_multiplier,
+            req.wind_dir_offset_deg,
+            req.breakup_alt_km,
+            u_eff,
         )
+        use_surrogate = reason is None
+        if reason is not None:
+            engine_note = f"Ran Monte Carlo: {reason}"
 
     if use_surrogate:
         (
@@ -145,7 +163,7 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
             wind_speed_multiplier=req.wind_speed_multiplier,
             wind_dir_offset_deg=req.wind_dir_offset_deg,
             breakup_alt_km=req.breakup_alt_km,
-            uncertainty_scale=req.uncertainty_scale,
+            uncertainty_scale=u_eff,
             risk_threshold_pc=req.risk_threshold_pc,
         )
         speedup = round(mc_baseline_ms / max(0.5, ml_ms), 1)
@@ -170,18 +188,18 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
             wind_speed_multiplier=req.wind_speed_multiplier,
             wind_dir_offset_deg=req.wind_dir_offset_deg,
             breakup_alt_km=req.breakup_alt_km,
-            uncertainty_scale=req.uncertainty_scale,
+            uncertainty_scale=u_eff,
             num_fragments=mc_frags,
         )
         slices, static_poly, static_area_km2 = build_4d_hazard_slices(
             phys,
-            uncertainty_scale=req.uncertainty_scale,
+            uncertainty_scale=u_eff,
             risk_threshold_pc=req.risk_threshold_pc,
         )
         mc_ms = round((time.thread_time() - t0) * 1000.0, 1)
         particle_frames = phys.particle_frames
         margin_km = round(
-            BASE_MARGIN_KM * req.uncertainty_scale * risk_threshold_margin_multiplier(req.risk_threshold_pc),
+            BASE_MARGIN_KM * u_eff * risk_threshold_margin_multiplier(req.risk_threshold_pc),
             2,
         )
         engine_metrics = EngineMetrics(
@@ -195,6 +213,15 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
             flight_source=flight_source,
             risk_threshold_pc=req.risk_threshold_pc,
         )
+
+    engine_metrics = engine_metrics.model_copy(
+        update={
+            "sensor_sigma_km": round(fused.sigma_km, 3) if req.sensors is not None else None,
+            "effective_uncertainty_scale": round(u_eff, 3),
+            "uncertainty_capped": fused.capped,
+            "engine_note": engine_note,
+        }
+    )
 
     reopen_schedule = compute_band_reopen_schedule(slices)
     flights, economics = evaluate_traffic_and_economics(

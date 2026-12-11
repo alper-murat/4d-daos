@@ -16,7 +16,7 @@ from .airspace import (
     risk_threshold_margin_multiplier,
     static_polygon_from_slices,
 )
-from .models import DebrisParticleFrame, HazardSlice, WindLayer
+from .models import DebrisParticleFrame, HazardSlice, ScenarioSummary, WindLayer
 from .physics import (
     GRAVITY_MS2,
     atmospheric_density,
@@ -33,67 +33,120 @@ SURROGATE_MODEL_PATH = DATA_DIR / "surrogate_model.joblib"
 TIME_GRID_MIN = list(range(0, 62, 2))  # 0, 2, ..., 60 (31 steps)
 
 
+# Altitude groups the surrogate summarises the wind profile into (m). The top layer matters
+# most: the physics holds the highest layer's wind for everything above it, which is where
+# light fragments falling from 45-90 km spend much of their descent.
+WIND_GROUPS_M = {
+    "low": (0.0, 5600.0),
+    "jet": (8000.0, 14000.0),
+    "upper": (15000.0, 25000.0),
+}
+
+
 def wind_summary_features(
     wind_profile: list[WindLayer],
     wind_speed_multiplier: float,
     wind_dir_offset_deg: float,
-) -> tuple[float, float, float, float]:
-    """Extract scaled & rotated low-alt (0-5km) and jet-stream (8-14km) mean (u, v) in m/s."""
+) -> list[tuple[float, float]]:
+    """Scaled & rotated mean (u, v) in m/s for each WIND_GROUPS_M band, then the top layer."""
     rot_rad = math.radians(wind_dir_offset_deg)
     cos_r = math.cos(-rot_rad)
     sin_r = math.sin(-rot_rad)
+    ordered = sorted(wind_profile, key=lambda w: w.alt_m)
 
-    low_uv = [(w.u_ms, w.v_ms) for w in wind_profile if w.alt_m <= 5600.0]
-    jet_uv = [(w.u_ms, w.v_ms) for w in wind_profile if 8000.0 <= w.alt_m <= 14000.0]
+    def _rot(u: float, v: float) -> tuple[float, float]:
+        u *= wind_speed_multiplier
+        v *= wind_speed_multiplier
+        return u * cos_r - v * sin_r, u * sin_r + v * cos_r
 
-    if not low_uv:
-        low_uv = [(wind_profile[0].u_ms, wind_profile[0].v_ms)]
-    if not jet_uv:
-        jet_uv = [(wind_profile[len(wind_profile) // 2].u_ms, wind_profile[len(wind_profile) // 2].v_ms)]
+    out: list[tuple[float, float]] = []
+    for lo, hi in WIND_GROUPS_M.values():
+        layer = [w for w in ordered if lo <= w.alt_m <= hi]
+        if not layer:  # sparse profile: nearest layer to the band centre
+            mid = 0.5 * (lo + hi)
+            layer = [min(ordered, key=lambda w: abs(w.alt_m - mid))]
+        out.append(_rot(float(np.mean([w.u_ms for w in layer])), float(np.mean([w.v_ms for w in layer]))))
+    out.append(_rot(ordered[-1].u_ms, ordered[-1].v_ms))
+    return out
 
-    lu = float(np.mean([p[0] for p in low_uv])) * wind_speed_multiplier
-    lv = float(np.mean([p[1] for p in low_uv])) * wind_speed_multiplier
-    ju = float(np.mean([p[0] for p in jet_uv])) * wind_speed_multiplier
-    jv = float(np.mean([p[1] for p in jet_uv])) * wind_speed_multiplier
 
-    low_u = lu * cos_r - lv * sin_r
-    low_v = lu * sin_r + lv * cos_r
-    jet_u = ju * cos_r - jv * sin_r
-    jet_v = ju * sin_r + jv * cos_r
-    return low_u, low_v, jet_u, jet_v
+def track_frame_angle(heading_deg: float) -> float:
+    """Math angle (rad, CCW from east) of the vehicle's ground track."""
+    return math.radians(90.0 - heading_deg)
+
+
+def to_track_frame(x: float | np.ndarray, y: float | np.ndarray, phi: float):
+    """East/North -> (along-track, left-of-track): a pure rotation by -phi."""
+    c, s = math.cos(phi), math.sin(phi)
+    return x * c + y * s, -x * s + y * c
+
+
+def from_track_frame(xa: float | np.ndarray, xl: float | np.ndarray, phi: float):
+    """(along-track, left-of-track) -> East/North."""
+    c, s = math.cos(phi), math.sin(phi)
+    return xa * c - xl * s, xa * s + xl * c
+
+
+# The surrogate works in the vehicle's along-track frame, so it does not depend on where
+# the breakup happens or which way the vehicle flies: one model covers every built-in
+# scenario and any dropped pin. Geometry is rotated back to East/North afterwards.
+FEATURE_NAMES = [
+    "time_min",
+    "band_idx",
+    "breakup_alt_km",
+    "uncertainty_scale",
+    "initial_speed_ms",
+    "initial_vz_ms",
+    "low_wind_along_ms",
+    "low_wind_left_ms",
+    "jet_wind_along_ms",
+    "jet_wind_left_ms",
+    "upper_wind_along_ms",
+    "upper_wind_left_ms",
+    "top_wind_along_ms",
+    "top_wind_left_ms",
+]
+
+
+def surrogate_base_features(
+    summary: ScenarioSummary,
+    wind_profile: list[WindLayer],
+    wind_speed_multiplier: float,
+    wind_dir_offset_deg: float,
+    breakup_alt_km: float,
+    uncertainty_scale: float,
+) -> list[float]:
+    """Per-run features (everything but time and band), winds in the along-track frame."""
+    phi = track_frame_angle(summary.heading_deg)
+    winds: list[float] = []
+    for u, v in wind_summary_features(wind_profile, wind_speed_multiplier, wind_dir_offset_deg):
+        along, left = to_track_frame(u, v, phi)
+        winds += [float(along), float(left)]
+    return [
+        float(breakup_alt_km),
+        float(uncertainty_scale),
+        float(summary.initial_speed_ms),
+        float(summary.initial_vz_ms),
+        *winds,
+    ]
 
 
 def build_feature_matrix(
-    scenario_id: str,
+    summary: ScenarioSummary,
     wind_profile: list[WindLayer],
     wind_speed_multiplier: float,
     wind_dir_offset_deg: float,
     breakup_alt_km: float,
     uncertainty_scale: float,
 ) -> np.ndarray:
-    scenario_idx = 0.0 if scenario_id == "caribbean_breakup" else 1.0
-    low_u, low_v, jet_u, jet_v = wind_summary_features(
-        wind_profile, wind_speed_multiplier, wind_dir_offset_deg
+    base = surrogate_base_features(
+        summary, wind_profile, wind_speed_multiplier, wind_dir_offset_deg, breakup_alt_km, uncertainty_scale
     )
-
-    rows: list[list[float]] = []
-    for t_min in TIME_GRID_MIN:
-        for b_idx in range(len(FL_BANDS)):
-            rows.append(
-                [
-                    scenario_idx,
-                    float(t_min),
-                    float(b_idx),
-                    float(wind_speed_multiplier),
-                    float(wind_dir_offset_deg),
-                    float(breakup_alt_km),
-                    float(uncertainty_scale),
-                    low_u,
-                    low_v,
-                    jet_u,
-                    jet_v,
-                ]
-            )
+    rows = [
+        [float(t_min), float(b_idx), *base]
+        for t_min in TIME_GRID_MIN
+        for b_idx in range(len(FL_BANDS))
+    ]
     return np.asarray(rows, dtype=np.float64)
 
 
@@ -190,11 +243,21 @@ class SurrogateEngine:
         self.model_path = model_path
         self.bundle: dict | None = None
         self.mc_baseline_ms: float = 0.0
-        if model_path.exists():
-            self.bundle = joblib.load(model_path)
-            self._warmup()
-            self.mc_baseline_ms = self._measure_mc_baseline_ms()
-            self._warm_predict()
+        self.reload()
+
+    @staticmethod
+    def _load_compatible(model_path: Path) -> dict | None:
+        """Load the bundle only if it was trained on this code's feature layout."""
+        if not model_path.exists():
+            return None
+        bundle = joblib.load(model_path)
+        if bundle.get("feature_names") != FEATURE_NAMES:
+            print(
+                f"[surrogate] {model_path.name} was trained on a different feature layout; "
+                "ignoring it (run scripts/train_surrogate.py). Monte Carlo stays available."
+            )
+            return None
+        return bundle
 
     def _warm_predict(self) -> None:
         """One full prediction at startup, so the first request is timed warm.
@@ -238,7 +301,7 @@ class SurrogateEngine:
     def _warmup(self) -> None:
         if self.bundle is None:
             return
-        dummy = np.zeros((124, 11), dtype=np.float64)
+        dummy = np.zeros((124, len(FEATURE_NAMES)), dtype=np.float64)
         with threadpool_limits(limits=1):
             _ = self.bundle["classifier"].predict_proba(dummy)
             for reg in self.bundle["regressors"].values():
@@ -249,6 +312,29 @@ class SurrogateEngine:
     @property
     def is_loaded(self) -> bool:
         return self.bundle is not None
+
+    def out_of_domain(
+        self,
+        summary: ScenarioSummary,
+        wind_profile: list[WindLayer],
+        wind_speed_multiplier: float,
+        wind_dir_offset_deg: float,
+        breakup_alt_km: float,
+        uncertainty_scale: float,
+    ) -> str | None:
+        """None if every input is inside the range the surrogate was trained and calibrated
+        on; otherwise which one is outside. Outside it, the measured coverage doesn't apply."""
+        if self.bundle is None:
+            return "surrogate model not loaded"
+        feats = surrogate_base_features(
+            summary, wind_profile, wind_speed_multiplier, wind_dir_offset_deg, breakup_alt_km, uncertainty_scale
+        )
+        lo, hi = self.bundle["feature_min"], self.bundle["feature_max"]
+        for name, val, a, b in zip(FEATURE_NAMES[2:], feats, lo, hi):
+            tol = 0.02 * max(1.0, abs(b - a))
+            if val < a - tol or val > b + tol:
+                return f"{name} {val:.1f} is outside the surrogate's training range [{a:.1f}, {b:.1f}]"
+        return None
 
     def get_validation_summary(self) -> dict:
         if self.bundle is None:
@@ -280,14 +366,14 @@ class SurrogateEngine:
             "target_coverage_pct": float(self.bundle.get("conformal_target_pct", 95.0)),
             "mc_baseline_ms": round(self.mc_baseline_ms, 1),
             "n_test_slices": int(self.bundle.get("n_test_active_slices", 0)),
-            "trained_scenarios": ["caribbean_breakup", "iberian_reentry"],
+            "trained_scenarios": list(self.bundle.get("trained_scenarios", [])),
             "band_quantiles_km": band_quantiles,
             "calibration_curve": calibration_curve,
         }
 
     def reload(self) -> bool:
-        if self.model_path.exists():
-            self.bundle = joblib.load(self.model_path)
+        self.bundle = self._load_compatible(self.model_path)
+        if self.bundle is not None:
             self._warmup()
             self.mc_baseline_ms = self._measure_mc_baseline_ms()
             self._warm_predict()
@@ -319,7 +405,7 @@ class SurrogateEngine:
 
         t0 = time.thread_time()
         X = build_feature_matrix(
-            scenario.summary.scenario_id,
+            scenario.summary,
             wind_profile,
             wind_speed_multiplier,
             wind_dir_offset_deg,
@@ -349,6 +435,8 @@ class SurrogateEngine:
         margins_used: list[float] = []
 
         risk_mult = risk_threshold_margin_multiplier(risk_threshold_pc)
+        phi = track_frame_angle(scenario.summary.heading_deg)
+        cx_all, cy_all = from_track_frame(cx_all, cy_all, phi)
         idx = 0
         for t_min in TIME_GRID_MIN:
             for b_idx, band in enumerate(FL_BANDS):
@@ -362,7 +450,7 @@ class SurrogateEngine:
                         * max(1.0, risk_mult)
                     )
                     margins_used.append(margin_km)
-                    angle_rad = 0.5 * math.atan2(float(sin2_all[idx]), float(cos2_all[idx]))
+                    angle_rad = 0.5 * math.atan2(float(sin2_all[idx]), float(cos2_all[idx])) + phi
                     ring, area_km2 = ellipse_polygon_lonlat(
                         cx_km=float(cx_all[idx]),
                         cy_km=float(cy_all[idx]),

@@ -4,6 +4,14 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+class SensorLocks(BaseModel):
+    """Which tracking sensors currently hold the vehicle (see app/sensors.py)."""
+
+    operator_telemetry: bool = True
+    primary_radar: bool = True
+    space_ir: bool = True
+
+
 class SimulationRequest(BaseModel):
     scenario_id: Literal["caribbean_breakup", "iberian_reentry", "cape_canaveral_abort", "custom_global"] = "caribbean_breakup"
     engine: Literal["surrogate", "monte_carlo"] = "surrogate"
@@ -18,6 +26,8 @@ class SimulationRequest(BaseModel):
     custom_breakup_lat: float | None = Field(None, ge=-70.0, le=70.0)
     custom_breakup_lon: float | None = Field(None, ge=-180.0, le=180.0)
     custom_heading_deg: float | None = Field(None, ge=0.0, le=360.0)
+    # Omitted: uncertainty_scale is used as given. Present: fused into it (app/sensors.py).
+    sensors: SensorLocks | None = None
 
 
 class WindLayer(BaseModel):
@@ -119,6 +129,13 @@ class EngineMetrics(BaseModel):
     wind_source: str
     flight_source: str = "cached-adsb-corridor"
     risk_threshold_pc: float = 1e-7
+    # Sensor fusion: fused breakup-position 1-sigma, and the uncertainty scale both engines
+    # actually ran with (requested scale x sensor factor, limited to the modelled range)
+    sensor_sigma_km: float | None = None
+    effective_uncertainty_scale: float = 1.0
+    uncertainty_capped: bool = False
+    # Why the requested engine was not used, if it wasn't (e.g. outside the surrogate's range)
+    engine_note: str | None = None
 
 
 class MapViewConfig(BaseModel):

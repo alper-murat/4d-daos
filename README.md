@@ -49,12 +49,16 @@ flowchart LR
    - Upper cruise corridors reopen early (`T+34m`) while lower bands remain protected until slow-falling fragments clear.
 
 2. **Split-Conformal ML Surrogate (`surrogate_model.joblib`)**
-   - Trained against 2,400-fragment 3-DOF Monte Carlo runs (`caribbean_breakup` & `iberian_reentry`), split by run into 70% training, 15% conformal calibration and 15% held-out test runs. Split-conformal 95% margins `q̂` per altitude band: `38.4–42.4 km`.
-   - **94.9% coverage measured on 3,735 held-out test slices** (95% target). Every point of the calibration curve is measured the same way: 80→83.3%, 85→87.2%, 90→91.1%, 95→94.9%, 99→97.6% (`GET /api/surrogate/validation`). Margins scale up with uncertainty and stricter `Pc` targets but never drop below `q̂`.
-   - Speedup is measured live: the whole surrogate step against a Monte Carlo run timed at server startup on the same machine, both on thread CPU time. About **6–7×** on an M3 Pro (~45 ms vs ~290–350 ms), lower (~4–5×) while the page is also loading live traffic.
+   - **One model for every scenario and any dropped pin.** It predicts in the vehicle's along-track frame (downrange / cross-track), with winds rotated into that frame, so it doesn't depend on where the breakup is or which way the vehicle flies. Inputs: time, FL band, breakup altitude, uncertainty, breakup speed and descent rate, and low / jet-stream / upper / top-layer winds. Predicted ellipses are rotated back to East/North.
+   - Trained against 530 runs of the 2,400-fragment 3-DOF Monte Carlo with random headings (0–360°) and vehicle states spanning all scenarios: the Caribbean, Iberian and Cape wind profiles plus random synthetic profiles, so live winds at a pin are covered. Split by run into 70% training, 15% conformal calibration and 15% held-out test runs. Split-conformal 95% margins `q̂` per altitude band: `37.7–42.0 km`.
+   - **96.4% coverage measured on 7,097 held-out test slices** (95% target): Caribbean 96.0%, Iberian 94.2%, Cape 98.6%, synthetic winds 96.7%. Calibration curve, same held-out runs: 80→81.4%, 85→86.7%, 90→91.7%, 95→96.4%, 99→99.8% (`GET /api/surrogate/validation`). Margins scale up with uncertainty and stricter `Pc` targets but never drop below `q̂`.
+   - Inputs outside the training range (e.g. extreme live winds at a pin) run Monte Carlo instead, and the UI says why.
+   - Speedup is measured live: the whole surrogate step against a Monte Carlo run timed at server startup on the same machine, both on thread CPU time. About **6–7×** on an M3 Pro (~40–45 ms vs ~250–350 ms), lower (~4–5×) while the page is also loading live traffic.
 
-3. **Live Sensor Fusion & Fail-Safe Expansion**
-   - Toggle **Op. Telem**, **ATC Radar**, and **Space IR** feeds to observe dynamic conformal envelope contraction as sensor tracks lock (`T+0 → T+14m`) and immediate fail-safe expansion when sensors drop out.
+3. **Sensor Fusion (backend)**
+   - **Op. Telem** (1.5 km 1σ), **ATC Radar** (2.0 km) and **Space IR** (2.5 km) each give a breakup-position estimate. The backend fuses the locked ones with the 2.5 km trajectory prior by inverse-variance weighting (`app/sensors.py`): all three give σ ≈ 0.99 km, radar alone 1.56 km, none 2.5 km.
+   - The dispersion is calibrated with every sensor locked, so the operator's uncertainty setting is scaled by σ_fused / σ_all-locked (limited to the modelled 0.8–2.5×). Both engines run with that scale, so a lost track widens the initial scatter, the conformal margin and the routed hazard volumes. The map draws exactly the volumes the router used.
+   - Simplification: one fused position error scales the whole dispersion, including the velocity spread and wind error that tracking sensors don't really observe.
 
 4. **Human-in-the-Loop ANSP Authority Gate**
    - Optional operator approval workflow (`Key: A`): altitude bands pause in `READY` status when `Pc` clears target safety limits until an authorized controller clicks **Approve Release** or **Hold +10m**, updating active 3D hazard strata and airline ROI in real time.
@@ -83,10 +87,10 @@ npm run dev -- --host 127.0.0.1 --port 5173
 
 ### Verification & Tests
 ```bash
-# Backend physics, risk model, conformal surrogate, scenarios & space endpoints (19 tests)
+# Backend physics, risk model, conformal surrogate, scenarios & space endpoints (26 tests)
 backend/.venv/bin/python -m pytest backend/tests/test_engine.py -v
 
-# Retrain the surrogate and re-measure held-out coverage (~2-3 min)
+# Retrain the surrogate and re-measure held-out coverage (~2.5 min)
 backend/.venv/bin/python backend/scripts/train_surrogate.py
 
 # Frontend TypeScript check & production Vite build

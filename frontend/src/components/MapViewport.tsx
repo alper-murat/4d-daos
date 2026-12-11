@@ -285,22 +285,6 @@ function closeRing3D(poly: number[][], z: number): [number, number, number][] {
   return ring;
 }
 
-function scalePolygonAroundCentroid(poly: number[][], factor: number): number[][] {
-  if (poly.length < 3 || Math.abs(factor - 1.0) <= 0.008) return poly;
-  let sumLon = 0;
-  let sumLat = 0;
-  for (const [lon, lat] of poly) {
-    sumLon += lon;
-    sumLat += lat;
-  }
-  const cLon = sumLon / poly.length;
-  const cLat = sumLat / poly.length;
-  return poly.map(([lon, lat]) => [
-    cLon + (lon - cLon) * factor,
-    cLat + (lat - cLat) * factor,
-  ]);
-}
-
 function applyProjectionAndAtmosphere(
   map: maplibregl.Map,
   globe: boolean,
@@ -362,7 +346,6 @@ interface MapViewportProps {
   onStopFollowFlight: () => void;
   heldBandIds: string[];
   onConjunctionChange?: (alert: ConjunctionAlert | null) => void;
-  sensorLockFactor: number;
   pdamGhostObjects?: SpaceObject[];
 }
 
@@ -553,7 +536,6 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   onStopFollowFlight,
   heldBandIds,
   onConjunctionChange,
-  sensorLockFactor,
   pdamGhostObjects,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1107,7 +1089,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       for (const sl of activeSlices) {
         const style = getSliceVisualStyle(sl);
         const { lowZ, highZ } = getStratifiedBandZ(sl, verticalScale);
-        const outerPoly = scalePolygonAroundCentroid(sl.polygon_lonlat, sensorLockFactor);
+        const outerPoly = sl.polygon_lonlat;
         const corePoly = shrinkPolygonForCore(sl.polygon_lonlat, sl.conformal_margin_km);
 
         contourRings.push({
@@ -1151,7 +1133,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             stroked: false,
             pickable: false,
             getPolygon: (sl) =>
-              scalePolygonAroundCentroid(sl.polygon_lonlat, sensorLockFactor).map(
+              sl.polygon_lonlat.map(
                 ([lon, lat]) => [lon, lat, 120]
               ),
             getFillColor: [244, 63, 94, 24],
@@ -1175,7 +1157,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             pickable: true,
             getPolygon: (sl) => {
               const { lowZ } = getStratifiedBandZ(sl, verticalScale);
-              return scalePolygonAroundCentroid(sl.polygon_lonlat, sensorLockFactor).map(
+              return sl.polygon_lonlat.map(
                 ([lon, lat]) => [lon, lat, lowZ]
               );
             },
@@ -2313,8 +2295,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     showSpaceLayer,
     spaceCatalog,
     heldBandIds,
-    sensorLockFactor,
-    pdamGhostObjects,
+      pdamGhostObjects,
   ]);
 
   return (

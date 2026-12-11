@@ -446,3 +446,165 @@ def test_monte_carlo_engine_claims_no_conformal_coverage() -> None:
     ).json()["engine_metrics"]
     assert m["engine_used"] == "monte_carlo"
     assert m["conformal_coverage_pct"] is None
+
+
+# --- Surrogate everywhere (heading-invariant) and backend sensor fusion ---
+
+import math  # noqa: E402
+
+from shapely.geometry import Point, Polygon  # noqa: E402
+
+from app.ml_surrogate import from_track_frame, to_track_frame, track_frame_angle  # noqa: E402
+from app.models import WindLayer  # noqa: E402
+from app.physics import local_km_to_lonlat  # noqa: E402
+from app.scenarios import build_custom_scenario  # noqa: E402
+from app.sensors import SIGMA_ALL_LOCKED_KM, fuse_uncertainty  # noqa: E402
+
+
+def test_track_frame_round_trip_and_axes() -> None:
+    phi = track_frame_angle(90.0)  # flying due east: along-track = +x
+    xa, xl = to_track_frame(10.0, 0.0, phi)
+    assert math.isclose(xa, 10.0, abs_tol=1e-9) and math.isclose(xl, 0.0, abs_tol=1e-9)
+    phi = track_frame_angle(0.0)  # flying north: east is to the right (negative left)
+    xa, xl = to_track_frame(10.0, 0.0, phi)
+    assert math.isclose(xa, 0.0, abs_tol=1e-9) and math.isclose(xl, -10.0, abs_tol=1e-9)
+    for hdg in (0.0, 37.0, 108.0, 250.0):
+        phi = track_frame_angle(hdg)
+        x, y = from_track_frame(*to_track_frame(3.0, -7.0, phi), phi)
+        assert math.isclose(x, 3.0, abs_tol=1e-9) and math.isclose(y, -7.0, abs_tol=1e-9)
+
+
+def test_surrogate_serves_cape_and_dropped_pins(monkeypatch) -> None:
+    _offline_planes_refresh(monkeypatch)
+    cape = client.post("/api/simulate", json={"scenario_id": "cape_canaveral_abort", "engine": "surrogate"}).json()
+    assert cape["engine_metrics"]["engine_used"] == "surrogate"
+    assert cape["engine_metrics"]["engine_note"] is None
+    pin = client.post(
+        "/api/simulate",
+        json={
+            "scenario_id": "custom_global",
+            "engine": "surrogate",
+            "custom_breakup_lat": -20.0,
+            "custom_breakup_lon": 60.0,
+            "custom_heading_deg": 200.0,
+        },
+    ).json()
+    assert pin["engine_metrics"]["engine_used"] == "surrogate"
+    assert pin["engine_metrics"]["conformal_coverage_pct"] is not None
+    assert pin["engine_metrics"]["speedup_factor"] > 2.0
+
+
+def test_surrogate_hazard_drifts_along_the_flight_heading() -> None:
+    """Geometry is predicted in the along-track frame and rotated back: for any heading the
+    debris at T+20 sits downrange along that heading (a sign or axis error would not)."""
+    for hdg in (15.0, 135.0, 260.0):
+        scen = build_custom_scenario(lat=0.0, lon=0.0, heading_deg=hdg)
+        calm = [w.model_copy(update={"u_ms": 0.0, "v_ms": 0.0}) for w in scen.cached_wind]
+        slices, *_ = surrogate_engine.predict(
+            scenario=scen,
+            wind_profile=calm,
+            wind_speed_multiplier=1.0,
+            wind_dir_offset_deg=0.0,
+            breakup_alt_km=68.0,
+            uncertainty_scale=1.0,
+        )
+        sl = next(s for s in slices if s.time_min == 20)
+        c = Polygon(sl.polygon_lonlat).centroid
+        bearing = math.degrees(math.atan2(c.x, c.y)) % 360.0  # near (0, 0): lon ~ east, lat ~ north
+        assert abs((bearing - hdg + 180.0) % 360.0 - 180.0) < 20.0, (hdg, bearing)
+
+
+def test_surrogate_contains_monte_carlo_debris_for_cape() -> None:
+    """The scenario the old model was never trained on: the surrogate's conformal volumes
+    must hold nearly all of the reference Monte Carlo's hazardous fragments."""
+    scen = SCENARIOS["cape_canaveral_abort"]
+    slices, *_ = surrogate_engine.predict(
+        scenario=scen,
+        wind_profile=scen.cached_wind,
+        wind_speed_multiplier=1.0,
+        wind_dir_offset_deg=0.0,
+        breakup_alt_km=62.0,
+        uncertainty_scale=1.0,
+    )
+    polys = {(s.time_min, s.band_id): Polygon(s.polygon_lonlat) for s in slices}
+    phys = run_monte_carlo_dispersion(scen, scen.cached_wind, breakup_alt_km=62.0, num_fragments=2400)
+    from app.airspace import FL_BANDS, VERTICAL_WINDOW_PAD_M
+
+    total = inside = 0
+    for frame in phys.frames:
+        for band in FL_BANDS:
+            mask = (
+                frame.hazardous
+                & (frame.alt_m >= max(1.0, band.lower_m - VERTICAL_WINDOW_PAD_M))
+                & (frame.alt_m <= band.upper_m + VERTICAL_WINDOW_PAD_M)
+            )
+            if int(mask.sum()) < 3:
+                continue
+            poly = polys.get((frame.time_min, band.band_id))
+            total += int(mask.sum())
+            if poly is None:
+                continue
+            for lo, la in zip(frame.lon[mask], frame.lat[mask]):
+                inside += poly.covers(Point(float(lo), float(la)))
+    assert total > 1000
+    assert inside / total >= 0.97, inside / total
+
+
+def test_out_of_range_inputs_fall_back_to_monte_carlo(monkeypatch) -> None:
+    _offline_planes_refresh(monkeypatch)
+    extreme = [
+        WindLayer(alt_m=w.alt_m, u_ms=180.0, v_ms=0.0, speed_kt=350.0, dir_deg=270.0)
+        for w in SCENARIOS["iberian_reentry"].cached_wind
+    ]
+    monkeypatch.setattr(main_module, "fetch_live_wind_at_coords", lambda lat, lon: (extreme, "test-extreme"))
+    res = client.post(
+        "/api/simulate",
+        json={
+            "scenario_id": "custom_global",
+            "engine": "surrogate",
+            "custom_breakup_lat": 10.0,
+            "custom_breakup_lon": 10.0,
+            "use_live_wind": True,
+        },
+    ).json()
+    m = res["engine_metrics"]
+    assert m["engine_used"] == "monte_carlo"
+    assert "training range" in m["engine_note"]
+    assert m["conformal_coverage_pct"] is None
+
+
+def test_sensor_fusion_inverse_variance() -> None:
+    all_on = {"operator_telemetry": True, "primary_radar": True, "space_ir": True}
+    assert math.isclose(fuse_uncertainty(1.0, all_on).effective_scale, 1.0)
+    assert math.isclose(fuse_uncertainty(1.0, all_on).sigma_km, SIGMA_ALL_LOCKED_KM)
+    no_telem = fuse_uncertainty(1.0, {**all_on, "operator_telemetry": False})
+    radar_only = fuse_uncertainty(1.0, {"operator_telemetry": False, "primary_radar": True, "space_ir": False})
+    none = fuse_uncertainty(1.0, {k: False for k in all_on})
+    assert 1.0 < no_telem.effective_scale < radar_only.effective_scale < none.effective_scale
+    # Telemetry is the most precise sensor, so losing it costs more than losing IR
+    no_ir = fuse_uncertainty(1.0, {**all_on, "space_ir": False})
+    assert no_ir.effective_scale < no_telem.effective_scale
+    # Nothing locked: prior only, 2.5 km vs ~0.99 km, limited to the modelled range
+    assert math.isclose(none.sigma_km, 2.5)
+    assert none.effective_scale == 2.5 and none.capped
+    # No sensor state sent: the request's scale is used unchanged
+    assert fuse_uncertainty(1.7, None).effective_scale == 1.7
+
+
+def test_lost_sensors_widen_the_routed_volumes() -> None:
+    def run(sensors: dict) -> dict:
+        return client.post(
+            "/api/simulate",
+            json={"scenario_id": "caribbean_breakup", "engine": "surrogate", "sensors": sensors},
+        ).json()
+
+    locked = run({"operator_telemetry": True, "primary_radar": True, "space_ir": True})
+    lost = run({"operator_telemetry": False, "primary_radar": True, "space_ir": False})
+    lm, xm = locked["engine_metrics"], lost["engine_metrics"]
+    assert lm["effective_uncertainty_scale"] == 1.0 and lm["sensor_sigma_km"] < xm["sensor_sigma_km"]
+    assert xm["effective_uncertainty_scale"] > 1.4
+    assert xm["conformal_margin_km"] > lm["conformal_margin_km"]
+    area = lambda d: sum(s["area_km2"] for s in d["hazard_slices"])  # noqa: E731
+    assert area(lost) > area(locked)
+    # Routing runs against these same volumes, so the target still holds
+    assert lost["economics"]["risk_compliant"] is True

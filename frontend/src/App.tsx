@@ -33,11 +33,18 @@ import type {
   GlobalPlaneTuple,
   NotamResponse,
   ScenarioId,
+  SensorLocks,
   SimulationRequest,
   SimulationResponse,
   SurrogateValidationResponse,
   ViewMode,
 } from "./types";
+
+const ALL_SENSORS_LOCKED: SensorLocks = {
+  operator_telemetry: true,
+  primary_radar: true,
+  space_ir: true,
+};
 
 const DEFAULT_REQUEST: SimulationRequest = {
   scenario_id: "caribbean_breakup",
@@ -50,6 +57,7 @@ const DEFAULT_REQUEST: SimulationRequest = {
   use_live_wind: false,
   use_live_flights: false,
   num_fragments: 2400,
+  sensors: ALL_SENSORS_LOCKED,
 };
 
 const DEMO_STEPS = [
@@ -126,17 +134,6 @@ export const App: React.FC = () => {
   const [validationData, setValidationData] = useState<SurrogateValidationResponse | null>(null);
   const [validationLoading, setValidationLoading] = useState<boolean>(false);
   const [hotkeysOpen, setHotkeysOpen] = useState<boolean>(false);
-
-  // Live Sensor Fusion feeds (adjusts conformal safety envelope)
-  const [sensors, setSensors] = useState<{
-    operatorTelemetry: boolean;
-    primaryRadar: boolean;
-    spaceIr: boolean;
-  }>({
-    operatorTelemetry: true,
-    primaryRadar: true,
-    spaceIr: true,
-  });
 
   // Playable Orbital Conjunction Avoidance (PDAM Δv Burn)
   const [pdamManeuvers, setPdamManeuvers] = useState<
@@ -394,10 +391,6 @@ export const App: React.FC = () => {
       custom_breakup_lat: undefined,
       custom_breakup_lon: undefined,
       custom_heading_deg: undefined,
-      engine:
-        scenarioId === "custom_global" || scenarioId === "cape_canaveral_abort"
-          ? "monte_carlo"
-          : "surrogate",
       breakup_alt_km:
         scenarioId === "caribbean_breakup"
           ? 68.0
@@ -416,7 +409,6 @@ export const App: React.FC = () => {
     setRequest((prev) => ({
       ...prev,
       scenario_id: "custom_global",
-      engine: "monte_carlo",
       custom_breakup_lat: Number(clampedLat.toFixed(4)),
       custom_breakup_lon: Number(lon.toFixed(4)),
       custom_heading_deg: prev.custom_heading_deg ?? 85,
@@ -456,6 +448,7 @@ export const App: React.FC = () => {
         wind_dir_offset_deg: 0.0,
         uncertainty_scale: 1.0,
         risk_threshold_pc: 1e-7,
+        sensors: ALL_SENSORS_LOCKED,
       }));
     } else if (stepIdx === 1) {
       setViewMode("daos");
@@ -574,35 +567,14 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const handleToggleSensor = useCallback(
-    (key: "operatorTelemetry" | "primaryRadar" | "spaceIr") => {
-      setSensors((prev) => {
-        const next = { ...prev, [key]: !prev[key] };
-        const activeCount =
-          (next.operatorTelemetry ? 1 : 0) +
-          (next.primaryRadar ? 1 : 0) +
-          (next.spaceIr ? 1 : 0);
-        const targetScale =
-          activeCount === 3
-            ? 1.0
-            : activeCount === 2
-            ? 1.45
-            : activeCount === 1
-            ? 1.95
-            : 2.45;
-        setRequest((r) => ({ ...r, uncertainty_scale: targetScale }));
-        return next;
-      });
-    },
-    []
-  );
-
-  const sensorLockFactor = useMemo(() => {
-    const allLocked =
-      sensors.operatorTelemetry && sensors.primaryRadar && sensors.spaceIr;
-    if (!allLocked) return 1.06;
-    return Number((1 + 0.14 * Math.max(0, 1 - currentTimeMin / 14)).toFixed(3));
-  }, [sensors, currentTimeMin]);
+  // Sensor locks go to the backend, which fuses them into the uncertainty both engines run with
+  const sensors = request.sensors ?? ALL_SENSORS_LOCKED;
+  const handleToggleSensor = useCallback((key: keyof SensorLocks) => {
+    setRequest((r) => {
+      const locks = r.sensors ?? ALL_SENSORS_LOCKED;
+      return { ...r, sensors: { ...locks, [key]: !locks[key] } };
+    });
+  }, []);
 
   const { effectiveSpaceCatalog, pdamGhostObjects } = useMemo(() => {
     const maneuverIds = Object.keys(pdamManeuvers);
@@ -674,7 +646,6 @@ export const App: React.FC = () => {
         onStopFollowFlight={() => setFollowFlight(false)}
         heldBandIds={heldBandIds}
         onConjunctionChange={setConjunctionAlert}
-        sensorLockFactor={sensorLockFactor}
         pdamGhostObjects={pdamGhostObjects}
       />
 

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type {
   EngineMode,
+  SensorLocks,
   SimulationRequest,
   SimulationResponse,
 } from "../types";
@@ -37,8 +38,8 @@ interface ControlPanelProps {
   approvedBands: Record<string, boolean>;
   onApproveBand: (bandId: string) => void;
   onHoldBand: (bandId: string) => void;
-  sensors: { operatorTelemetry: boolean; primaryRadar: boolean; spaceIr: boolean };
-  onToggleSensor: (key: "operatorTelemetry" | "primaryRadar" | "spaceIr") => void;
+  sensors: SensorLocks;
+  onToggleSensor: (key: keyof SensorLocks) => void;
   dropPinMode: boolean;
   onToggleDropPin: () => void;
 }
@@ -68,9 +69,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 }) => {
   const [tab, setTab] = useState<ControlTab>("mission");
   const activeSensorCount =
-    (sensors.operatorTelemetry ? 1 : 0) +
-    (sensors.primaryRadar ? 1 : 0) +
-    (sensors.spaceIr ? 1 : 0);
+    (sensors.operator_telemetry ? 1 : 0) +
+    (sensors.primary_radar ? 1 : 0) +
+    (sensors.space_ir ? 1 : 0);
+  const metrics = sim?.engine_metrics;
   const snappedMin = Math.max(0, Math.min(60, Math.floor(currentTimeMin / 2) * 2));
   const activeSlicesNow = new Set(
     (sim?.hazard_slices ?? [])
@@ -192,6 +194,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     (±{sim.engine_metrics.conformal_margin_km}km)
                   </div>
                 </div>
+                {sim.engine_metrics.engine_note && (
+                  <div style={{ gridColumn: "1 / -1", fontSize: 9.5, color: "#fde047" }}>
+                    {sim.engine_metrics.engine_note}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -359,9 +366,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               <div className="seg-3">
                 {(
                   [
-                    ["operatorTelemetry", "Op. Telem"],
-                    ["primaryRadar", "ATC Radar"],
-                    ["spaceIr", "Space IR"],
+                    ["operator_telemetry", "Op. Telem"],
+                    ["primary_radar", "ATC Radar"],
+                    ["space_ir", "Space IR"],
                   ] as const
                 ).map(([key, label]) => {
                   const on = sensors[key];
@@ -378,7 +385,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                         fontSize: 9.5,
                       }}
                       onClick={() => onToggleSensor(key)}
-                      title="Toggle sensor feed to test dynamic conformal contraction vs fail-safe expansion"
+                      title="Toggle this sensor's track. The backend fuses the locked sensors' position errors (inverse-variance) and scales the dispersion uncertainty both engines run with."
                     >
                       <span
                         className="status-dot"
@@ -389,6 +396,19 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   );
                 })}
               </div>
+              {metrics && metrics.sensor_sigma_km !== null && (
+                <div
+                  className="mono"
+                  style={{ fontSize: 9.5, color: "var(--text-muted)", display: "flex", justifyContent: "space-between" }}
+                  title="Fused 1σ breakup-position error and the uncertainty scale the dispersion ran with"
+                >
+                  <span>fused σ {metrics.sensor_sigma_km.toFixed(2)} km</span>
+                  <span style={{ color: metrics.uncertainty_capped ? "#fca5a5" : undefined }}>
+                    run at {metrics.effective_uncertainty_scale.toFixed(2)}×
+                    {metrics.uncertainty_capped ? " (max)" : ""}
+                  </span>
+                </div>
+              )}
             </div>
             {sim && (
               <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
@@ -470,8 +490,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
           <div className="slider-row">
             <div className="slider-label">
-              <span>Sensor Uncertainty Buffer</span>
-              <span className="mono">{request.uncertainty_scale.toFixed(2)}×</span>
+              <span>Dispersion Uncertainty</span>
+              <span className="mono">
+                {request.uncertainty_scale.toFixed(2)}×
+                {metrics && Math.abs(metrics.effective_uncertainty_scale - request.uncertainty_scale) > 0.005
+                  ? ` → ${metrics.effective_uncertainty_scale.toFixed(2)}× w/ sensors`
+                  : ""}
+              </span>
             </div>
             <input
               type="range"

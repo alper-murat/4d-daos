@@ -6,6 +6,13 @@ export type ScenarioId =
 export type EngineMode = "surrogate" | "monte_carlo";
 export type ViewMode = "daos" | "static" | "compare";
 
+/** Which tracking sensors hold the vehicle; fused into the dispersion uncertainty server-side */
+export interface SensorLocks {
+  operator_telemetry: boolean;
+  primary_radar: boolean;
+  space_ir: boolean;
+}
+
 export interface SimulationRequest {
   scenario_id: ScenarioId;
   engine: EngineMode;
@@ -20,6 +27,7 @@ export interface SimulationRequest {
   custom_breakup_lat?: number;
   custom_breakup_lon?: number;
   custom_heading_deg?: number;
+  sensors?: SensorLocks;
 }
 
 export interface WindLayer {
@@ -121,6 +129,13 @@ export interface EngineMetrics {
   wind_source: string;
   flight_source: string;
   risk_threshold_pc: number;
+  /** Fused breakup-position 1σ (km); null when no sensor state was sent */
+  sensor_sigma_km: number | null;
+  /** Uncertainty scale both engines ran with (requested × sensor factor, limited to 0.8–2.5) */
+  effective_uncertainty_scale: number;
+  uncertainty_capped: boolean;
+  /** Why the requested engine wasn't used, if it wasn't */
+  engine_note: string | null;
 }
 
 export interface MapViewConfig {

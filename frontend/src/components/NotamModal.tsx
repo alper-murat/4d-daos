@@ -10,6 +10,8 @@ interface NotamModalProps {
   /** Most likely close approach in orbit, if the conjunction screening has run. */
   topConjunction?: Conjunction | null;
   authoritySummary?: string;
+  /** Breakup altitude the plan was run with (the What-if value, not the scenario default). */
+  breakupAltKm?: number;
   onClose: () => void;
 }
 
@@ -18,7 +20,8 @@ type ModalTab = "notam" | "geojson" | "brief";
 function buildExecutiveBriefMarkdown(
   sim: SimulationResponse | null,
   topConjunction?: Conjunction | null,
-  authoritySummary?: string
+  authoritySummary?: string,
+  breakupAltKm?: number
 ): string {
   if (!sim) return "No active simulation loaded.";
   const e = sim.economics;
@@ -47,7 +50,7 @@ function buildExecutiveBriefMarkdown(
     ``,
     `**Scenario:** ${sim.scenario.name}  `,
     `**Affected FIRs:** ${sim.scenario.fir_codes}  `,
-    `**Breakup Origin:** ${sim.scenario.breakup_lat.toFixed(2)}°, ${sim.scenario.breakup_lon.toFixed(2)}° @ ${sim.scenario.default_breakup_alt_km} km  `,
+    `**Breakup Origin:** ${sim.scenario.breakup_lat.toFixed(2)}°, ${sim.scenario.breakup_lon.toFixed(2)}° @ ${breakupAltKm ?? sim.scenario.default_breakup_alt_km} km  `,
     `**Engine:** ${m.engine_used.toUpperCase()} (${m.compute_time_ms} ms compute · ${m.speedup_factor}× vs Monte Carlo · ${m.conformal_coverage_pct !== null ? `${m.conformal_coverage_pct}% held-out conformal coverage` : "reference Monte Carlo"})  `,
     `**Reopening:** ${authoritySummary ?? "Bands reopen automatically once their Pc is below the target"}  `,
     ``,
@@ -74,14 +77,15 @@ export const NotamModal: React.FC<NotamModalProps> = ({
   sim,
   topConjunction,
   authoritySummary,
+  breakupAltKm,
   onClose,
 }) => {
   const [tab, setTab] = useState<ModalTab>("notam");
   const [copied, setCopied] = useState(false);
 
   const briefMarkdown = useMemo(
-    () => buildExecutiveBriefMarkdown(sim, topConjunction, authoritySummary),
-    [sim, topConjunction, authoritySummary]
+    () => buildExecutiveBriefMarkdown(sim, topConjunction, authoritySummary, breakupAltKm),
+    [sim, topConjunction, authoritySummary, breakupAltKm]
   );
 
   const activeText = useMemo(() => {
@@ -91,34 +95,41 @@ export const NotamModal: React.FC<NotamModalProps> = ({
     return notam.notam_text;
   }, [tab, notam, briefMarkdown]);
 
+  const [copyFailed, setCopyFailed] = useState(false);
   const handleCopy = async () => {
     if (!activeText) return;
-    await navigator.clipboard.writeText(activeText);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(activeText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard access can be refused (insecure origin, permissions): say so, offer download
+      setCopyFailed(true);
+      setTimeout(() => setCopyFailed(false), 2600);
+    }
+  };
+
+  const saveFile = (text: string, type: string, name: string) => {
+    const blob = new Blob([text], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleDownload = () => {
     if (tab === "brief") {
-      const blob = new Blob([briefMarkdown], { type: "text/markdown" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "4d-daos-executive-brief.md";
-      a.click();
-      URL.revokeObjectURL(url);
+      saveFile(briefMarkdown, "text/markdown", "4d-daos-executive-brief.md");
       return;
     }
     if (!notam) return;
-    const blob = new Blob([JSON.stringify(notam.aixm_geojson, null, 2)], {
-      type: "application/geo+json",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "4d-daos-hazard-slices.geojson";
-    a.click();
-    URL.revokeObjectURL(url);
+    if (tab === "notam") {
+      saveFile(notam.notam_text, "text/plain", "4d-daos-notam.txt");
+      return;
+    }
+    saveFile(JSON.stringify(notam.aixm_geojson, null, 2), "application/geo+json", "4d-daos-hazard-slices.geojson");
   };
 
   const handlePrintBrief = () => {
@@ -195,7 +206,9 @@ export const NotamModal: React.FC<NotamModalProps> = ({
               <button className="btn-action" onClick={handleCopy}>
                 {copied ? <Check size={14} /> : <Copy size={14} />}
                 <span>
-                  {copied
+                  {copyFailed
+                    ? "Copy blocked: use download"
+                    : copied
                     ? "Copied"
                     : tab === "brief"
                     ? "Copy Brief"
@@ -213,7 +226,11 @@ export const NotamModal: React.FC<NotamModalProps> = ({
               <button className="btn-action primary" onClick={handleDownload}>
                 <Download size={14} />
                 <span>
-                  {tab === "brief" ? "Download summary (.md)" : "Download GeoJSON"}
+                  {tab === "brief"
+                    ? "Download summary (.md)"
+                    : tab === "notam"
+                    ? "Download NOTAM (.txt)"
+                    : "Download GeoJSON"}
                 </span>
               </button>
             </div>

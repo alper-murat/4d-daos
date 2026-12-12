@@ -235,14 +235,14 @@ const GabbardChart: React.FC<{ breakup: OrbitalBreakup; model: CloudModel; tHour
       ctx.moveTo(m.l, py);
       ctx.lineTo(m.l + plotW, py);
       ctx.stroke();
-      ctx.fillStyle = "#6e6e78";
+      ctx.fillStyle = "#86868f";
       ctx.fillText(v.toLocaleString(), m.l - 5, py);
     }
     const xStep = niceStep(domain.xMax - domain.xMin, 4);
     ctx.textAlign = "center";
     ctx.textBaseline = "alphabetic";
     for (let v = Math.ceil(domain.xMin / xStep) * xStep; v <= domain.xMax + 1e-6; v += xStep) {
-      ctx.fillStyle = "#6e6e78";
+      ctx.fillStyle = "#86868f";
       ctx.fillText(String(Math.round(v)), sx(v), H - 4);
     }
     // Where fragments are counted down

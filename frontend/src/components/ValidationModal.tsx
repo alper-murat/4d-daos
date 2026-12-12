@@ -134,7 +134,7 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
                         y={toY(v) + 3}
                         textAnchor="end"
                         fill="#71717a"
-                        fontSize="8.5"
+                        fontSize="9.5"
                         fontFamily="var(--font-mono)"
                       >
                         {v}%
@@ -144,7 +144,7 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
                         y={chartH - 6}
                         textAnchor="middle"
                         fill="#71717a"
-                        fontSize="8.5"
+                        fontSize="9.5"
                         fontFamily="var(--font-mono)"
                       >
                         {v}%
@@ -201,7 +201,7 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
                     const pct = Math.min(100, (b.conformal_q_km / Math.max(maxQ, 1)) * 100);
                     return (
                       <div key={b.band_id} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
                           <span className="mono" style={{ color: "var(--text-secondary)" }}>
                             {b.band_label}
                           </span>
@@ -219,7 +219,7 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
                     );
                   })}
                 </div>
-                <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 8 }}>
+                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 8 }}>
                   Each margin is the split-conformal 95% quantile from calibration runs; coverage is measured on separate test runs. Runtime margins grow with uncertainty and stricter Pc targets, and never go below these.
                 </div>
               </div>

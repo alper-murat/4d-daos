@@ -138,7 +138,7 @@ export const CameraDock: React.FC<CameraDockProps> = ({
               <button
                 key={id}
                 className={`seg-btn ${mapTheme === id ? "active" : ""}`}
-                style={{ padding: "5px 4px", textAlign: "center", fontSize: 10 }}
+                style={{ padding: "5px 4px", textAlign: "center", fontSize: 11 }}
                 onClick={() => onChangeMapTheme(id)}
               >
                 {label}

@@ -390,6 +390,14 @@ interface ConjunctionsTabProps {
   onSelect: (id: string | null) => void;
 }
 
+/** Where the two-line elements came from, as the backend reports it. */
+const elementsSource = (source: string): string => {
+  if (source === "satnogs-live") return "SatNOGS live (Space-Track)";
+  if (source === "satnogs-cached") return "SatNOGS cached (Space-Track)";
+  if (source === "bundled-snapshot") return "bundled offline snapshot";
+  return source;
+};
+
 export const ConjunctionsTab: React.FC<ConjunctionsTabProps> = ({
   data,
   loading,
@@ -484,7 +492,7 @@ export const ConjunctionsTab: React.FC<ConjunctionsTabProps> = ({
             </div>
             <div className="meta-line">
               <span>
-                From {fmtUtc(data.start_utc)} · elements: SatNOGS (Space-Track) · {data.compute_s.toFixed(1)} s
+                From {fmtUtc(data.start_utc)} · elements: {elementsSource(data.source)} · {data.compute_s.toFixed(1)} s
               </span>
             </div>
           </>

@@ -3,6 +3,7 @@ import { ChevronRight, FileText, PanelRightClose, Video, X } from "lucide-react"
 import type { BandReopenInfo, FlightPathResult, PlanSafety, SafetyCheck, SimulationResponse } from "../types";
 import { closedSeries, SLOT_MIN } from "../closure";
 import { fmtMiss, fmtSimTime, nearMissKept } from "../utils/nearMiss";
+import { bandHex } from "../bandColors";
 
 export interface SafetyState {
   check: SafetyCheck | null;
@@ -220,12 +221,12 @@ const ClosedOverHourChart: React.FC<{ sim: SimulationResponse; currentTimeMin: n
         {[0, 0.5].map((v) => (
           <g key={v}>
             <line x1={padL} x2={width - padR} y1={y(v)} y2={y(v)} stroke="rgba(255,255,255,0.08)" strokeWidth={1} />
-            <text x={padL - 4} y={y(v) + 3} textAnchor="end" fill="#6e6e78" fontSize="8.5" fontFamily="var(--font-mono)">
+            <text x={padL - 4} y={y(v) + 3} textAnchor="end" fill="#86868f" fontSize="9.5" fontFamily="var(--font-mono)">
               {v * 100}%
             </text>
           </g>
         ))}
-        <text x={padL - 4} y={y(1) + 3} textAnchor="end" fill="#6e6e78" fontSize="8.5" fontFamily="var(--font-mono)">
+        <text x={padL - 4} y={y(1) + 3} textAnchor="end" fill="#86868f" fontSize="9.5" fontFamily="var(--font-mono)">
           100%
         </text>
         {[0, 15, 30, 45, 60].map((tick) => (
@@ -234,8 +235,8 @@ const ClosedOverHourChart: React.FC<{ sim: SimulationResponse; currentTimeMin: n
             x={x(tick)}
             y={height - 2}
             textAnchor={tick === 0 ? "start" : tick === 60 ? "end" : "middle"}
-            fill="#6e6e78"
-            fontSize="8.5"
+            fill="#86868f"
+            fontSize="9.5"
             fontFamily="var(--font-mono)"
           >
             {tick}
@@ -350,8 +351,8 @@ const ReopenGanttChart: React.FC<{
             x={x}
             y={height - 2}
             textAnchor={tick === 0 ? "start" : tick === 60 ? "end" : "middle"}
-            fill="#6e6e78"
-            fontSize="8.5"
+            fill="#86868f"
+            fontSize="9.5"
             fontFamily="var(--font-mono)"
           >
             {tick}
@@ -372,7 +373,7 @@ const ReopenGanttChart: React.FC<{
             </text>
             <rect x={leftPad} y={y + 4} width={chartW} height={8} rx={1.5} fill="rgba(255,255,255,0.05)" />
             {barW > 0 && (
-              <rect x={x1} y={y + 4} width={barW} height={8} rx={1.5} fill="#e5534b" fillOpacity={0.8} />
+              <rect x={x1} y={y + 4} width={barW} height={8} rx={1.5} fill={bandHex(band.band_id)} fillOpacity={0.85} />
             )}
           </g>
         );

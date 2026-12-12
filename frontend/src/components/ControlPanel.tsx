@@ -206,6 +206,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
   return (
     <aside className="left-rail glass-panel">
+      {/* Header, tabs and the Space sub-tabs stay put while the panel scrolls */}
+      <div className="rail-sticky-head">
       <header className="panel-header">
         <span className="panel-title">
           Controls
@@ -234,6 +236,31 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           Space
         </button>
       </nav>
+      {tab === "space" && (
+        <div className="segmented full space-subtabs">
+          <button
+            className={`seg ${spaceView === "reentries" ? "on" : ""}`}
+            onClick={() => setSpaceView("reentries")}
+          >
+            Reentries
+          </button>
+          <button
+            className={`seg ${spaceView === "breakup" ? "on" : ""}`}
+            onClick={() => setSpaceView("breakup")}
+            title="Simulate a breakup in orbit and its fragment cloud"
+          >
+            Breakup
+          </button>
+          <button
+            className={`seg ${spaceView === "conjunctions" ? "on" : ""}`}
+            onClick={() => setSpaceView("conjunctions")}
+            title="Close approaches between tracked objects in the next day"
+          >
+            Conjunctions
+          </button>
+        </div>
+      )}
+      </div>
 
       {tab === "setup" && (
         <>
@@ -580,28 +607,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       )}
       {tab === "space" && (
         <>
-          <div className="segmented full space-subtabs">
-            <button
-              className={`seg ${spaceView === "reentries" ? "on" : ""}`}
-              onClick={() => setSpaceView("reentries")}
-            >
-              Reentries
-            </button>
-            <button
-              className={`seg ${spaceView === "breakup" ? "on" : ""}`}
-              onClick={() => setSpaceView("breakup")}
-              title="Simulate a breakup in orbit and its fragment cloud"
-            >
-              Breakup
-            </button>
-            <button
-              className={`seg ${spaceView === "conjunctions" ? "on" : ""}`}
-              onClick={() => setSpaceView("conjunctions")}
-              title="Close approaches between tracked objects in the next day"
-            >
-              Conjunctions
-            </button>
-          </div>
           {spaceView === "conjunctions" ? (
             <ConjunctionsTab
               data={conjunctions}

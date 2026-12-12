@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
 import { Layers, X } from "lucide-react";
 import type { SimulationResponse } from "../types";
+import { bandHex } from "../bandColors";
 
 interface VerticalProfilePanelProps {
   sim: SimulationResponse | null;
@@ -10,10 +11,10 @@ interface VerticalProfilePanelProps {
 }
 
 const BANDS = [
-  { id: "FL360_450", label: "FL360–450", lo: 10973, hi: 13716, color: "#f43f5e" },
-  { id: "FL280_360", label: "FL280–360", lo: 8534, hi: 10973, color: "#f97316" },
-  { id: "FL180_280", label: "FL180–280", lo: 5486, hi: 8534, color: "#f59e0b" },
-  { id: "SFC_180", label: "SFC–FL180", lo: 0, hi: 5486, color: "#eab308" },
+  { id: "FL360_450", label: "FL360–450", lo: 10973, hi: 13716, color: bandHex("FL360_450") },
+  { id: "FL280_360", label: "FL280–360", lo: 8534, hi: 10973, color: bandHex("FL280_360") },
+  { id: "FL180_280", label: "FL180–280", lo: 5486, hi: 8534, color: bandHex("FL180_280") },
+  { id: "SFC_180", label: "SFC–FL180", lo: 0, hi: 5486, color: bandHex("SFC_180") },
 ];
 
 export const VerticalProfilePanel: React.FC<VerticalProfilePanelProps> = ({
@@ -98,7 +99,51 @@ export const VerticalProfilePanel: React.FC<VerticalProfilePanelProps> = ({
     return { bandIntervals, particles, aircraft };
   }, [sim, snappedMin, currentTimeMin]);
 
-  if (!sim || !projected) return null;
+  const axis = useMemo(() => {
+    if (!sim) return null;
+    const lat0 = sim.scenario.breakup_lat;
+    const lon0 = sim.scenario.breakup_lon;
+    const kmPerDegLat = (Math.PI / 180) * 6371;
+    const kmPerDegLon = kmPerDegLat * Math.cos((lat0 * Math.PI) / 180);
+    const hRad = (sim.scenario.heading_deg * Math.PI) / 180;
+    const ux = Math.sin(hRad);
+    const uy = Math.cos(hRad);
+    const project = (lon: number, lat: number) => ({
+      downrange: (lon - lon0) * kmPerDegLon * ux + (lat - lat0) * kmPerDegLat * uy,
+    });
+    // The downrange axis spans what this run closes and where its debris falls over the whole
+    // hour (not one frame), so it holds still during playback and fits every scenario's corridor
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const sl of sim.hazard_slices) {
+      for (const [lon, lat] of sl.polygon_lonlat) {
+        const d = project(lon, lat).downrange;
+        if (d < lo) lo = d;
+        if (d > hi) hi = d;
+      }
+    }
+    for (const f of sim.debris_frames) {
+      for (const [lon, lat, altM] of f.points) {
+        if (altM > 26000) continue;
+        const d = project(lon, lat).downrange;
+        if (d < lo) lo = d;
+        if (d > hi) hi = d;
+      }
+    }
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+      lo = -80;
+      hi = 520;
+    }
+    lo = Math.min(lo, 0);
+    hi = Math.max(hi, 0);
+    const pad = Math.max(20, (hi - lo) * 0.06);
+    const rawStep = (hi - lo + 2 * pad) / 4;
+    const step = [25, 50, 100, 150, 200, 250, 500, 1000, 2000].find((s) => s >= rawStep) ?? 5000;
+    // The ends hug the data; the ticks fall on round steps inside them
+    return { minKm: lo - pad, maxKm: hi + pad, step };
+  }, [sim]);
+
+  if (!sim || !projected || !axis) return null;
 
   const w = 520;
   const h = 152;
@@ -108,9 +153,13 @@ export const VerticalProfilePanel: React.FC<VerticalProfilePanelProps> = ({
   const padB = 22;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
-  const minKm = -80;
-  const maxKm = 520;
+  const { minKm, maxKm, step } = axis;
   const maxAlt = 15500;
+  const ticks: number[] = [];
+  // Keep the end labels clear of the plot's edges
+  for (let km = Math.ceil(minKm / step) * step; km <= maxKm - step * 0.25; km += step) {
+    if (km >= minKm + step * 0.25) ticks.push(km);
+  }
 
   const toX = (km: number) =>
     padL + ((Math.max(minKm, Math.min(maxKm, km)) - minKm) / (maxKm - minKm)) * plotW;
@@ -178,8 +227,8 @@ export const VerticalProfilePanel: React.FC<VerticalProfilePanelProps> = ({
                 x={padL - 5}
                 y={yTop + laneH / 2 + 3}
                 textAnchor="end"
-                fill={b.active ? "#fda4af" : "#6ee7b7"}
-                fontSize="8.5"
+                fill={b.active ? b.color : "#6ee7b7"}
+                fontSize="9.5"
                 fontFamily="var(--font-mono)"
               >
                 {b.label}
@@ -189,7 +238,7 @@ export const VerticalProfilePanel: React.FC<VerticalProfilePanelProps> = ({
         })}
 
         {/* Downrange axis labels */}
-        {[0, 150, 300, 450].map((km) => {
+        {ticks.map((km) => {
           const x = toX(km);
           return (
             <g key={km}>
@@ -206,10 +255,10 @@ export const VerticalProfilePanel: React.FC<VerticalProfilePanelProps> = ({
                 y={h - 6}
                 textAnchor="middle"
                 fill="#64748b"
-                fontSize="8.5"
+                fontSize="9.5"
                 fontFamily="var(--font-mono)"
               >
-                +{km} km
+                {km > 0 ? `+${km}` : km < 0 ? `\u2212${-km}` : "0"} km
               </text>
             </g>
           );
@@ -252,7 +301,7 @@ export const VerticalProfilePanel: React.FC<VerticalProfilePanelProps> = ({
                   x={cx + 6}
                   y={cy + 3}
                   fill="#7dd3fc"
-                  fontSize="8.5"
+                  fontSize="9.5"
                   fontFamily="var(--font-mono)"
                 >
                   {ac.callsign}

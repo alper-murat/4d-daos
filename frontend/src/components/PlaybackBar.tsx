@@ -15,7 +15,12 @@ interface PlaybackBarProps {
   onChangeSpeed: (spd: number) => void;
   /** While the climb to the breakup plays: seconds to the breakup (negative) */
   countdownSec?: number | null;
+  /** In the space view: the globe's clock (ms UTC), shown instead of the airspace one */
+  spaceClockMs?: number | null;
 }
+
+const fmtClockUtc = (ms: number) =>
+  new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
 
 export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   currentTimeMin,
@@ -27,11 +32,15 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   onSeek,
   onChangeSpeed,
   countdownSec = null,
+  spaceClockMs = null,
 }) => {
   const snappedMin = snapToSlot(currentTimeMin);
-  const closedNowPct = sim ? Math.round(closedShareAt(sim, snappedMin) * 100) : null;
-  const currentFrags =
-    sim?.debris_frames.find((f) => f.time_min === snappedMin)?.points.length ?? 0;
+  // Before the breakup (the climb replay) nothing is closed and no debris is falling yet
+  const climbing = countdownSec !== null;
+  const closedNowPct = sim && !climbing ? Math.round(closedShareAt(sim, snappedMin) * 100) : null;
+  const currentFrags = climbing
+    ? "--"
+    : String(sim?.debris_frames.find((f) => f.time_min === snappedMin)?.points.length ?? 0);
 
   const mins = Math.floor(currentTimeMin);
   const secs = Math.floor((currentTimeMin - mins) * 60);
@@ -69,10 +78,20 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
       </button>
 
       <div style={{ minWidth: 84 }}>
-        <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-          {countdownSec !== null ? "Climb to breakup" : hasWindow ? "Since window opens" : "Since breakup"}
+        <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+          {spaceClockMs !== null
+            ? "Orbit clock"
+            : countdownSec !== null
+            ? "Climb to breakup"
+            : hasWindow
+            ? "Since window opens"
+            : "Since breakup"}
         </div>
-        {countdownSec !== null ? (
+        {spaceClockMs !== null ? (
+          <div className="mono" style={{ fontSize: 13.5, fontWeight: 700, color: "#7dd3fc" }} title="Where the orbits and the night side are drawn">
+            {fmtClockUtc(spaceClockMs)} UTC
+          </div>
+        ) : countdownSec !== null ? (
           <div className="mono" style={{ fontSize: 13.5, fontWeight: 700, color: "#fdba74" }}>
             {fmtCountdown(countdownSec)}
           </div>
@@ -135,6 +154,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
         ))}
       </div>
 
+      {spaceClockMs === null && (
       <div
         className="cmd-hide-sm"
         style={{
@@ -142,29 +162,30 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
           gap: 14,
           paddingLeft: 12,
           borderLeft: "1px solid var(--border-subtle)",
-          fontSize: 10.5,
+          fontSize: 11.5,
         }}
       >
         <div title="Airspace the 4D plan closes in this 2-minute slot, every flight-level band added up, as a share of the static closure (surface to FL450, all hour).">
-          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>Closed now</div>
+          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Closed now</div>
           <div className="mono" style={{ fontWeight: 600, color: "var(--text-primary)" }}>
             {closedNowPct === null ? "--" : `${closedNowPct}%`}
             <span style={{ fontWeight: 400, color: "var(--text-muted)" }}> of static</span>
           </div>
         </div>
         <div>
-          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>Static closure</div>
+          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Static closure</div>
           <div className="mono" style={{ fontWeight: 600, color: "var(--text-secondary)" }}>
-            {sim ? `${Math.round(sim.economics.static_area_km2).toLocaleString()} km²` : "--"}
+            {sim && !climbing ? `${Math.round(sim.economics.static_area_km2).toLocaleString()} km²` : "--"}
           </div>
         </div>
         <div>
-          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>Debris volumes</div>
+          <div style={{ fontSize: 11, color: "var(--text-muted)" }} title="Fragments drawn on the map now: a sample of the simulated debris">Drawn fragments</div>
           <div className="mono" style={{ fontWeight: 600, color: "var(--text-secondary)" }}>
-            {currentFrags} pts
+            {currentFrags}
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

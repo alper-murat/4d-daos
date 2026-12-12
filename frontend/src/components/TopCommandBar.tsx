@@ -188,9 +188,15 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           <IconButton title="Place a breakup on the map" active={dropPinMode} onClick={onToggleDropPin}>
             <Crosshair size={14} />
           </IconButton>
-          <IconButton title={demoActive ? "Exit tour" : "Guided tour"} active={demoActive} onClick={onToggleDemo}>
+          <button
+            className={`icon-btn labelled ${demoActive ? "on" : ""}`}
+            onClick={onToggleDemo}
+            title={demoActive ? "Exit tour" : "Guided tour"}
+            aria-pressed={demoActive}
+          >
             <BookOpen size={14} />
-          </IconButton>
+            <span>{demoActive ? "Exit tour" : "Tour"}</span>
+          </button>
           <IconButton title={focusMode ? "Show panels (F)" : "Hide panels (F)"} active={focusMode} onClick={onToggleFocus}>
             {focusMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </IconButton>

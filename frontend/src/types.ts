@@ -170,6 +170,14 @@ export interface ScenarioSummary {
   launch_site?: { name: string; lat: number; lon: number } | null;
 }
 
+/** Where surviving fragments reach the surface: every simulated fragment, not only the drawn ones */
+export interface DebrisFootprint {
+  /** Surviving fragments simulated */
+  fragments: number;
+  /** [lon, lat, time_min, mass_class] for each that lands within the hour, in time order */
+  impacts: [number, number, number, number][];
+}
+
 /** The climb from liftoff to the breakup (launch anomalies). Illustrative, not flown. */
 export interface AscentPath {
   /** Null: the scenario has no pad, the climb starts up-track */
@@ -265,6 +273,7 @@ export interface SimulationResponse {
   wind_profile: WindLayer[];
   reentry_window: ReentryWindow | null;
   ascent?: AscentPath | null;
+  debris_footprint?: DebrisFootprint | null;
 }
 
 export interface PlanSafety {

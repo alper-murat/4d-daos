@@ -16,10 +16,11 @@ from .airspace import (
     risk_threshold_margin_multiplier,
     static_polygon_from_slices,
 )
-from .models import DebrisParticleFrame, FragmentEvent, HazardSlice, ScenarioSummary, WindLayer
+from .models import DebrisFootprint, DebrisParticleFrame, FragmentEvent, HazardSlice, ScenarioSummary, WindLayer
 from .physics import (
     GRAVITY_MS2,
     atmospheric_density,
+    build_footprint,
     local_km_to_lonlat,
     run_monte_carlo_dispersion,
 )
@@ -158,12 +159,16 @@ def _fast_particle_preview(
     breakup_alt_km: float,
     uncertainty_scale: float,
     n_particles: int = 150,
-) -> tuple[list[DebrisParticleFrame], list[FragmentEvent]]:
-    """Lightweight 150-particle coarse rollout (~2-3 ms) so 3D debris dots animate smoothly.
-
-    Also returns where each dot reaches the surface. The surrogate only runs launch
-    breakups, where every fragment survives, so there are no burn-ups here.
+    n_footprint: int = 600,
+) -> tuple[list[DebrisParticleFrame], list[FragmentEvent], DebrisFootprint]:
+    """Coarse rollout of n_footprint fragments: the first n_particles are drawn as 3D debris
+    dots (and where each reaches the surface), and every one's touchdown makes the debris
+    footprint. The surrogate only runs launch breakups, where every fragment survives, so
+    there are no burn-ups here.
     """
+    n_drawn = n_particles
+    n_particles = max(n_drawn, n_footprint)
+    drawn = np.arange(n_particles) < n_drawn
     rng = np.random.default_rng(42)
     summary = scenario.summary
     sorted_wind = sorted(wind_profile, key=lambda w: w.alt_m)
@@ -198,8 +203,11 @@ def _fast_particle_preview(
     frames_out: list[DebrisParticleFrame] = []
     events: list[FragmentEvent] = []
 
+    hit_t: list[np.ndarray] = []
+    hit_i: list[np.ndarray] = []
+
     def _snap(t_min: int) -> None:
-        air = z > 20.0
+        air = (z > 20.0) & drawn
         if not np.any(air):
             frames_out.append(DebrisParticleFrame(time_min=t_min, points=[]))
             return
@@ -212,38 +220,46 @@ def _fast_particle_preview(
         frames_out.append(DebrisParticleFrame(time_min=t_min, points=pts))
 
     _snap(0)
+    # Step only the fragments still in the air: compact copies of their state, written back
+    # for each frame. Landed fragments stay where they touched down, at rest.
+    ids = np.flatnonzero(z > 0.0)
+    cx, cy, cz = x[ids], y[ids], z[ids]
+    cvx, cvy, cvz, cb = vx[ids], vy[ids], vz[ids], beta[ids]
     step = 0
     for frame_idx in range(1, len(TIME_GRID_MIN)):
         for _ in range(steps_per_frame):
             step += 1
-            air = z > 0.0
-            if not np.any(air):
+            if ids.size == 0:
                 break
-            za = z[air]
-            rho = atmospheric_density(za)
-            zc = np.clip(za, wind_alts[0], wind_alts[-1])
+            rho = atmospheric_density(cz)
+            zc = np.clip(cz, wind_alts[0], wind_alts[-1])
             wu = np.interp(zc, wind_alts, wind_u)
             wv = np.interp(zc, wind_alts, wind_v)
-            vrx = vx[air] - wu
-            vry = vy[air] - wv
-            vrz = vz[air]
+            vrx = cvx - wu
+            vry = cvy - wv
+            vrz = cvz
             spd = np.sqrt(vrx * vrx + vry * vry + vrz * vrz)
-            damp = 1.0 / (1.0 + (rho * spd * dt) / (2.0 * beta[air]))
+            damp = 1.0 / (1.0 + (rho * spd * dt) / (2.0 * cb))
             vx_n = wu + vrx * damp
             vy_n = wv + vry * damp
             vz_n = (vrz - GRAVITY_MS2 * dt) * damp
-            x[air] += 0.5 * (vx[air] + vx_n) * dt
-            y[air] += 0.5 * (vy[air] + vy_n) * dt
-            zn = za + 0.5 * (vz[air] + vz_n) * dt
+            cx += 0.5 * (cvx + vx_n) * dt
+            cy += 0.5 * (cvy + vy_n) * dt
+            zn = cz + 0.5 * (cvz + vz_n) * dt
             landed = zn <= 0.0
             if np.any(landed):
-                air_idx = np.flatnonzero(air)
-                xa = x[air]
-                ya = y[air]
+                z_before = cz[landed]
+                frac_v = np.clip(z_before / np.maximum(1e-9, z_before - zn[landed]), 0.0, 1.0)
+                hit_t.append((step - 1 + frac_v) * dt)
+                down = ids[landed]
+                hit_i.append(down)
                 for j in np.flatnonzero(landed):
-                    frac = float(za[j] / max(1e-9, za[j] - zn[j]))
+                    i = ids[j]
+                    if not drawn[i]:
+                        continue
+                    frac = float(cz[j] / max(1e-9, cz[j] - zn[j]))
                     hlon, hlat = local_km_to_lonlat(
-                        xa[j] / 1000.0, ya[j] / 1000.0, summary.breakup_lat, summary.breakup_lon
+                        cx[j] / 1000.0, cy[j] / 1000.0, summary.breakup_lat, summary.breakup_lon
                     )
                     events.append(
                         FragmentEvent(
@@ -252,17 +268,34 @@ def _fast_particle_preview(
                             lon=round(float(hlon), 4),
                             lat=round(float(hlat), 4),
                             alt_m=0.0,
-                            mass_class=int(mass_class[air_idx[j]]),
+                            mass_class=int(mass_class[i]),
                             speed_ms=round(float(math.sqrt(vx_n[j] ** 2 + vy_n[j] ** 2 + vz_n[j] ** 2)), 1),
                         )
                     )
-                zn[landed] = 0.0
-                vx_n[landed] = 0.0
-                vy_n[landed] = 0.0
-                vz_n[landed] = 0.0
-            vx[air], vy[air], vz[air], z[air] = vx_n, vy_n, vz_n, zn
+                x[down], y[down] = cx[landed], cy[landed]
+                z[down] = 0.0
+                vx[down] = 0.0
+                vy[down] = 0.0
+                vz[down] = 0.0
+                up = ~landed
+                ids, cx, cy, cb = ids[up], cx[up], cy[up], cb[up]
+                cvx, cvy, cvz, cz = vx_n[up], vy_n[up], vz_n[up], zn[up]
+            else:
+                cvx, cvy, cvz, cz = vx_n, vy_n, vz_n, zn
+        x[ids], y[ids], z[ids] = cx, cy, cz
+        vx[ids], vy[ids], vz[ids] = cvx, cvy, cvz
         _snap(frame_idx * 2)
-    return frames_out, events
+    hits = np.concatenate(hit_i) if hit_i else np.zeros(0, dtype=np.int64)
+    footprint = build_footprint(
+        np.concatenate(hit_t) if hit_t else np.zeros(0),
+        x[hits],
+        y[hits],
+        mass_class[hits],
+        n_particles,
+        summary.breakup_lat,
+        summary.breakup_lon,
+    )
+    return frames_out, events, footprint
 
 
 class SurrogateEngine:
@@ -524,7 +557,7 @@ class SurrogateEngine:
             scenario.summary.breakup_lon,
             uncertainty_scale,
         )
-        particle_frames, fragment_events = _fast_particle_preview(
+        particle_frames, fragment_events, footprint = _fast_particle_preview(
             scenario,
             wind_profile,
             wind_speed_multiplier,
@@ -548,6 +581,7 @@ class SurrogateEngine:
             round(empirical_coverage_pct, 1),
             round(mean_margin, 2),
             fragment_events,
+            footprint,
         )
 
 

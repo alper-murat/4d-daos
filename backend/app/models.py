@@ -95,6 +95,15 @@ class FragmentEvent(BaseModel):
     path: list[list[float]] = Field(default_factory=list)
 
 
+class DebrisFootprint(BaseModel):
+    """Where surviving fragments reach the surface: every simulated fragment, not only the
+    ones drawn in the air."""
+
+    fragments: int  # surviving fragments simulated
+    # [lon, lat, time_min, mass_class] for each that lands within the hour, in time order
+    impacts: list[list[float]]
+
+
 class FlightPathResult(BaseModel):
     callsign: str
     airline: str
@@ -244,6 +253,7 @@ class SimulationResponse(BaseModel):
     wind_profile: list[WindLayer]
     reentry_window: ReentryWindow | None = None
     ascent: AscentPath | None = None
+    debris_footprint: DebrisFootprint | None = None
 
 
 class PlanSafety(BaseModel):

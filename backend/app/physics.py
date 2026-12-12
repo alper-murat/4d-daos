@@ -5,7 +5,7 @@ import math
 from dataclasses import dataclass, field
 import numpy as np
 
-from .models import DebrisParticleFrame, FragmentEvent, WindLayer
+from .models import DebrisFootprint, DebrisParticleFrame, FragmentEvent, WindLayer
 from .scenarios import ScenarioDefinition
 
 
@@ -71,6 +71,8 @@ class PhysicsRunResult:
     snapshots: list[FragmentSnapshot] = field(default_factory=list)
     # How each drawn fragment ends: burn-up or impact (time order)
     fragment_events: list[FragmentEvent] = field(default_factory=list)
+    # Where every surviving fragment reaches the surface within the hour, and how many survive
+    footprint: DebrisFootprint | None = None
 
 
 def atmospheric_density(alt_m: np.ndarray) -> np.ndarray:
@@ -157,6 +159,25 @@ def local_km_to_lonlat(
     lat = origin_lat + y_km / km_per_deg_lat
     lon = origin_lon + x_km / km_per_deg_lon
     return lon, lat
+
+
+def build_footprint(
+    t_s: np.ndarray,
+    x_m: np.ndarray,
+    y_m: np.ndarray,
+    mass_class: np.ndarray,
+    fragments: int,
+    origin_lat: float,
+    origin_lon: float,
+) -> DebrisFootprint:
+    """Touchdowns (time in s, local position in m) as a footprint, in time order."""
+    order = np.argsort(t_s, kind="stable")
+    lon, lat = local_km_to_lonlat(x_m[order] / 1000.0, y_m[order] / 1000.0, origin_lat, origin_lon)
+    impacts = [
+        [round(float(lo), 4), round(float(la), 4), round(float(t) / 60.0, 3), int(c)]
+        for lo, la, t, c in zip(np.atleast_1d(lon), np.atleast_1d(lat), t_s[order], mass_class[order])
+    ]
+    return DebrisFootprint(fragments=fragments, impacts=impacts)
 
 
 def lonlat_to_local_km(
@@ -320,6 +341,9 @@ def run_monte_carlo_dispersion(
     burn_idx = vis_idx[~survives[vis_idx]]
     burn_hist: list[tuple[float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     impact_events: list[FragmentEvent] = []
+    # Every surviving fragment's touchdown: time (s), index
+    hit_t: list[np.ndarray] = []
+    hit_i: list[np.ndarray] = []
 
     frames: list[SimulationFrameData] = []
     particle_frames: list[DebrisParticleFrame] = []
@@ -441,6 +465,14 @@ def run_monte_carlo_dispersion(
             landed = z_next <= 0.0
             if np.any(landed):
                 air_idx = np.flatnonzero(airborne)
+                down = air_idx[landed]
+                kept = survives[down]
+                if np.any(kept):
+                    z_before = z_a[landed][kept]
+                    z_after = z_next[landed][kept]
+                    frac_v = np.clip(z_before / np.maximum(1e-9, z_before - z_after), 0.0, 1.0)
+                    hit_t.append((step - 1 + frac_v) * DT_S)
+                    hit_i.append(down[kept])
                 for j in np.flatnonzero(landed):
                     i = air_idx[j]
                     if not (vis_mask[i] and survives[i]):
@@ -488,6 +520,16 @@ def run_monte_carlo_dispersion(
     burnup_events = _burnup_events(
         burn_hist, burn_idx, release_time_s, mass_class, summary.breakup_lat, summary.breakup_lon
     )
+    # A landed fragment stops where it touched down, so its final position is where it hit
+    footprint = build_footprint(
+        np.concatenate(hit_t) if hit_t else np.zeros(0),
+        x[np.concatenate(hit_i)] if hit_i else np.zeros(0),
+        y[np.concatenate(hit_i)] if hit_i else np.zeros(0),
+        mass_class[np.concatenate(hit_i)] if hit_i else np.zeros(0, dtype=np.int32),
+        int(np.count_nonzero(survives)),
+        summary.breakup_lat,
+        summary.breakup_lon,
+    )
     return PhysicsRunResult(
         frames=frames,
         particle_frames=particle_frames,
@@ -495,6 +537,7 @@ def run_monte_carlo_dispersion(
         origin_lon=summary.breakup_lon,
         snapshots=snapshots,
         fragment_events=sorted(burnup_events + impact_events, key=lambda e: e.time_min),
+        footprint=footprint,
     )
 
 

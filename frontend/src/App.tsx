@@ -1561,6 +1561,18 @@ export const App: React.FC = () => {
               <span className="legend-dot" style={{ background: "#7dd3fc" }} />
               Other live traffic
             </span>
+            {sim?.debris_footprint && sim.debris_footprint.impacts.length > 0 && (
+              <span
+                className="legend-item"
+                title="Where surviving fragments reach the surface, every simulated fragment: it fills in as they land, brighter where more come down close together"
+              >
+                <span
+                  className="legend-dot"
+                  style={{ background: "radial-gradient(circle, #fde68a 0%, #f97316 45%, rgba(249, 115, 22, 0) 100%)" }}
+                />
+                Debris footprint
+              </span>
+            )}
             {nearMisses && nearMisses.length > 0 && !isGlobeMode && (
               <span
                 className="legend-item"

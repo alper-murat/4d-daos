@@ -55,6 +55,7 @@ import {
 } from "../utils/meteorGraphics";
 import { debrisColor, fragmentEventsFrame, type FxSegment } from "../utils/fragmentFx";
 import { ascentFrame, ascentPath } from "../utils/ascentFx";
+import { footprintFrame } from "../utils/footprintFx";
 import { fmtMiss, fmtSimTime, nearMissKept, nearMissPlanText } from "../utils/nearMiss";
 import { morphClosures, type DisplaySlice } from "../utils/closureMorph";
 import { slicesByBand } from "../closure";
@@ -2476,6 +2477,54 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             return globeVisible(p[0], p[1], p[2]);
           })
         : items;
+    // 8a. The debris footprint: every surviving fragment's touchdown as a glow on the surface,
+    // building up from red to yellow-white where pieces land close together (utils/footprintFx.ts)
+    const footprint = sim.debris_footprint && !climbing ? footprintFrame(sim.debris_footprint, currentTimeMin) : null;
+    if (footprint && footprint.landed > 0) {
+      layers.push(
+        new IconLayer<FxSprite>({
+          id: "debris-footprint",
+          data: onGlobe(footprint.glow, (d) => d.position),
+          pickable: false,
+          billboard: false,
+          iconAtlas: FX_ATLAS_URL,
+          iconMapping: FX_ICON_MAPPING,
+          sizeUnits: "meters",
+          getPosition: (d) => d.position,
+          getIcon: (d) => d.icon,
+          getSize: (d) => d.sizePx,
+          getColor: (d) => d.color,
+          parameters: ADDITIVE_PARAMS,
+        })
+      );
+      if (!spotlight && (!globeVisible || globeVisible(footprint.center[0], footprint.center[1], 0))) {
+        layers.push(
+          new TextLayer<{ position: [number, number, number]; text: string }>({
+            id: "debris-footprint-label",
+            data: [
+              {
+                position: footprint.center,
+                text: `DEBRIS DOWN ${Math.round(footprint.share * 100)}%`,
+              },
+            ],
+            pickable: false,
+            getPosition: (d) => d.position,
+            getText: (d) => d.text,
+            getSize: 10.5,
+            getColor: [253, 186, 116, 235],
+            getTextAnchor: "middle",
+            getAlignmentBaseline: "center",
+            getPixelOffset: [0, 26],
+            fontFamily: "JetBrains Mono, monospace",
+            fontWeight: 600,
+            background: true,
+            getBackgroundColor: [17, 18, 21, 190],
+            backgroundPadding: [5, 3],
+            parameters: OVERLAY_PARAMS,
+          })
+        );
+      }
+    }
     const splashFlash = onGlobe(fragFx.splashFlash, (d) => d.position);
     const splashRings = onGlobe(fragFx.splashRings, (d) => d.position);
     if (splashFlash.length > 0) {

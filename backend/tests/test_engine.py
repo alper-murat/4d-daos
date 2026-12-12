@@ -975,3 +975,32 @@ def test_ascent_climbs_from_the_pad_to_the_breakup() -> None:
     assert carib["ascent"]["launch_site"] is None and carib["ascent"]["points"][0][2] == 0.0
     iberia = client.post("/api/simulate", json={"scenario_id": "iberian_reentry", "engine": "surrogate"}).json()
     assert iberia["ascent"] is None
+
+
+def test_debris_footprint_records_every_surviving_fragment() -> None:
+    import math
+
+    for engine, scenario_id in [
+        ("monte_carlo", "caribbean_breakup"),
+        ("surrogate", "caribbean_breakup"),
+        ("monte_carlo", "iberian_reentry"),
+    ]:
+        body = client.post("/api/simulate", json={"scenario_id": scenario_id, "engine": engine}).json()
+        fp = body["debris_footprint"]
+        impacts = fp["impacts"]
+        # Every surviving fragment, not only the ~150-210 drawn in the air
+        assert len(impacts) > 400 and len(impacts) <= fp["fragments"]
+        assert len(impacts) > len([e for e in body["fragment_events"] if e["kind"] == "impact"])
+        # In time order, within the hour, on the surface near the scenario
+        times = [p[2] for p in impacts]
+        assert times == sorted(times) and 0.0 < times[0] and times[-1] <= 60.0
+        lat0 = body["scenario"]["breakup_lat"]
+        lon0 = body["scenario"]["breakup_lon"]
+        for lon, lat, _, cls in impacts:
+            assert cls in (0, 1, 2, 3)
+            dx = (lon - lon0) * 111.2 * math.cos(math.radians(lat0))
+            dy = (lat - lat0) * 111.2
+            assert math.hypot(dx, dy) < 3000.0
+    # The Monte Carlo footprint counts the fragments the survival table keeps
+    iberia = client.post("/api/simulate", json={"scenario_id": "iberian_reentry", "engine": "monte_carlo"}).json()
+    assert iberia["debris_footprint"]["fragments"] < 2400

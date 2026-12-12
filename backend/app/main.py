@@ -228,7 +228,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
             wind_profile, wind_source = fetch_live_wind_profile(req.scenario_id)
         else:
             wind_profile = list(scenario.cached_wind)
-            wind_source = "cached-noaa-profile"
+            wind_source = "builtin-wind-profile"
 
         if req.use_live_flights:
             flights_override, flight_source = global_traffic_cache.extract_corridor_flights(
@@ -240,7 +240,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
             if not flights_override:
                 flights_override, flight_source = fetch_live_opensky_flights(req.scenario_id)
         else:
-            flights_override, flight_source = None, "cached-adsb-corridor"
+            flights_override, flight_source = None, "scripted-flights"
 
     # Sensor locks narrow (or widen) the breakup-state uncertainty both engines run with
     fused = fuse_uncertainty(

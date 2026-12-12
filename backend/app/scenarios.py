@@ -578,7 +578,7 @@ def fetch_live_wind_profile(scenario_id: str) -> tuple[list[WindLayer], str]:
             return _make_wind_layers(raw), "open-meteo-live"
     except Exception:
         pass
-    return list(scenario.cached_wind), "cached-noaa-profile"
+    return list(scenario.cached_wind), "builtin-wind-profile"
 
 
 # Climb time when the scenario has no pad to start from: the climb starts up-track instead
@@ -794,7 +794,7 @@ def fetch_live_opensky_flights(scenario_id: str) -> tuple[list[FlightSeed], str]
             return live_flights, "opensky-live"
     except Exception:
         pass
-    return list(scenario.flights), "cached-adsb-corridor"
+    return list(scenario.flights), "scripted-flights"
 
 
 _WIND_COORD_CACHE: dict[tuple[float, float], tuple[float, list[WindLayer]]] = {}

@@ -150,7 +150,7 @@ class EngineMetrics(BaseModel):
     conformal_coverage_pct: float | None
     conformal_margin_km: float
     wind_source: str
-    flight_source: str = "cached-adsb-corridor"
+    flight_source: str = "scripted-flights"
     risk_threshold_pc: float = 1e-7
     # Sensor fusion: fused breakup-position 1-sigma, and the uncertainty scale both engines
     # actually ran with (requested scale x sensor factor, limited to the modelled range)

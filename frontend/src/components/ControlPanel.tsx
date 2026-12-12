@@ -383,7 +383,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               <span>Data</span>
               {metrics && (
                 <span className="muted" title={`Wind: ${metrics.wind_source} · Traffic: ${metrics.flight_source}`}>
-                  {metrics.wind_source.includes("live") || metrics.flight_source.includes("live") ? "live" : "cached"}
+                  {metrics.wind_source.includes("live") || metrics.flight_source.includes("live")
+                    ? "live"
+                    : metrics.flight_source === "scripted-flights"
+                      ? "built-in"
+                      : "cached"}
                 </span>
               )}
             </div>

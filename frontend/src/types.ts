@@ -1,5 +1,6 @@
 export type ScenarioId =
   | "caribbean_breakup"
+  | "starship_flight7"
   | "iberian_reentry"
   | "cape_canaveral_abort"
   | "custom_global"

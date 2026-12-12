@@ -14,7 +14,12 @@ class SensorLocks(BaseModel):
 
 class SimulationRequest(BaseModel):
     scenario_id: Literal[
-        "caribbean_breakup", "iberian_reentry", "cape_canaveral_abort", "custom_global", "tracked_reentry"
+        "caribbean_breakup",
+        "starship_flight7",
+        "iberian_reentry",
+        "cape_canaveral_abort",
+        "custom_global",
+        "tracked_reentry",
     ] = "caribbean_breakup"
     engine: Literal["surrogate", "monte_carlo"] = "surrogate"
     wind_speed_multiplier: float = Field(1.0, ge=0.4, le=2.2)
@@ -194,7 +199,12 @@ class LaunchSite(BaseModel):
 
 class ScenarioSummary(BaseModel):
     scenario_id: Literal[
-        "caribbean_breakup", "iberian_reentry", "cape_canaveral_abort", "custom_global", "tracked_reentry"
+        "caribbean_breakup",
+        "starship_flight7",
+        "iberian_reentry",
+        "cape_canaveral_abort",
+        "custom_global",
+        "tracked_reentry",
     ]
     name: str
     subtitle: str

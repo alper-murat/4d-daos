@@ -37,6 +37,12 @@ EVENTS: dict[str, tuple[float, float, str, str]] = {
         "2025-01-16T22:45",
         "Starship Flight 7: liftoff 22:37 UTC, telemetry lost at T+8:27, debris over the Turks and Caicos",
     ),
+    "starship_flight7": (
+        22.015,
+        -73.742,
+        "2025-01-16T22:48",
+        "Starship Flight 7: flight termination at T+11:23, 177 s after telemetry was lost at 146 km and 21,317 km/h",
+    ),
     "iberian_reentry": (
         40.65,
         -3.20,

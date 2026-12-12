@@ -1052,3 +1052,42 @@ def test_debris_footprint_records_every_surviving_fragment() -> None:
     # The Monte Carlo footprint counts the fragments the survival table keeps
     iberia = client.post("/api/simulate", json={"scenario_id": "iberian_reentry", "engine": "monte_carlo"}).json()
     assert iberia["debris_footprint"]["fragments"] < 2400
+
+
+def test_starship_flight7_replay_starts_from_the_telemetry_and_lands_on_the_caicos() -> None:
+    """The replay's breakup state is Flight 7's telemetry at loss of signal (T+8:26: 146 km,
+    21,317 km/h, near the top of the climb) coasted to the flight termination at T+11:23,
+    and its debris comes down where Flight 7's was found."""
+    import math
+
+    from app.physics import effective_gravity
+
+    s = SCENARIOS["starship_flight7"].summary
+    alt, vz, vh, dt = 146_000.0, 0.0, 21317.0 / 3.6, 0.01
+    for _ in range(int(177 / dt)):
+        vz -= float(effective_gravity(vh * vh, alt)) * dt
+        alt += vz * dt
+    assert abs(alt / 1000.0 - s.default_breakup_alt_km) < 0.5
+    assert abs(vz - s.initial_vz_ms) < 10.0
+    assert abs(vh - s.initial_speed_ms) < 1.0
+
+    req = {"scenario_id": "starship_flight7", "engine": "surrogate", "breakup_alt_km": s.default_breakup_alt_km}
+    body = client.post("/api/simulate", json=req).json()
+    # 5.9 km/s is far outside the surrogate's launch training range: Monte Carlo, saying why
+    metrics = body["engine_metrics"]
+    assert metrics["engine_used"] == "monte_carlo"
+    assert "outside the surrogate's training range" in metrics["engine_note"]
+    assert metrics["wind_source"] == "gfs-archive-2025-01-16T22:48Z"
+    # Debris comes down on Providenciales and South Caicos, where it was found
+    impacts = body["debris_footprint"]["impacts"]
+    for lat, lon in [(21.78, -72.27), (21.52, -71.52)]:
+        kx = 111.2 * math.cos(math.radians(lat))
+        nearest = min(math.hypot((p[0] - lon) * kx, (p[1] - lat) * 111.2) for p in impacts)
+        assert nearest < 15.0
+    # The plan protects every flight, and holds up on an independent run
+    assert body["economics"]["risk_compliant"]
+    check = client.post("/api/safety-check", json=req).json()
+    plans = {p["plan"]: p for p in check["plans"]}
+    assert plans["dynamic"]["flights_over_target"] == 0
+    assert plans["dynamic"]["flights_within_separation"] == 0
+    assert check["contained_pct"] >= 99.0

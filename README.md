@@ -112,7 +112,23 @@ flowchart LR
 
 7. **3D Terrain Corridor ↔ Automatic Earth Globe + Orbital Space Domain (ATM + STM)**
    - Zoom out (`zoom <= 3.7` or `Key: G`) to morph smoothly into a 3D Earth Globe with live CelesTrak / NORAD LEO orbits (`ISS`, `Tiangong`, `Hubble`, `Sentinel-2A`, Starlink mesh, tracked debris), pyramidal sensor swath cones, closest-approach screening against the debris path, and an avoidance manoeuvre that raises the closest satellite's orbit 34 km (Δv from a Hohmann transfer, about 19 m/s in LEO).
-   - Built-in **Cape Canaveral Range (`cape_canaveral_abort`)**, **Caribbean**, **Iberia (uncontrolled reentry)**, and **Drop-Pin Anywhere** global scenarios, plus **Follow-Jet 3D Chase Camera (`Key: C`)** and **NOTAM / GeoJSON / summary report** export.
+   - Built-in **Cape Canaveral Range (`cape_canaveral_abort`)**, **Caribbean**, **Starship Flight 7 replay**, **Iberia (uncontrolled reentry)**, and **Drop-Pin Anywhere** global scenarios, plus **Follow-Jet 3D Chase Camera (`Key: C`)** and **NOTAM / GeoJSON / summary report** export.
+
+8. **Replay of a real event: Starship Flight 7** (the **Flight 7** tab, `starship_flight7`)
+   - On 16 January 2025 Starship's upper stage lost telemetry at about T+8:26, at 146 km and 21,317 km/h near the top of its climb, and its flight termination system fired at T+11:23 over the Turks and Caicos ([Wikipedia](https://en.wikipedia.org/wiki/Starship_flight_test_7)). Debris landed on beaches and roads there ([ProPublica, republished](https://scheerpost.com/2026/01/08/were-too-close-to-the-debris/)).
+   - The replay starts from that telemetry. Coasting it the 177 s to the termination under the model's own gravity (curvature included) gives the breakup: 76.8 km, 5,921 m/s, descending at 7.5°, heading 105.5° (the great circle from Starbase through the islands), in that minute's archived winds. One number is fitted: where along the track it breaks up, which isn't public. It is set so the fragments come down on the Caicos Banks, where debris was found: 22.02°N 73.74°W, ~155 km west-northwest of Providenciales.
+   - Against the record (Monte Carlo, default settings):
+
+     | | Replay | Flight 7 |
+     |---|---|---|
+     | Where telemetry was lost | 1,030 km back along the track, ~180 km west-southwest of Key West | The FAA also closed a separate zone south of Key West |
+     | Debris on the surface | 99% of touchdowns inside a 12,300 km² hazard area covering Providenciales, West and South Caicos and Grand Turk | "An area nearly the size of New Jersey" (~22,600 km²) in FAA documents; on Turks and Caicos beaches and roads, and reported on Puerto Rico and the British Virgin Islands |
+     | Debris in the air | Upper bands clear by `T+38–56`; the surface band is still closed at `T+60` | Airspace closed ~86 min; SpaceX said the debris took hours to come down |
+     | Closure | Static 62,478 km² (~390 × 220 km); the 4D plan keeps 63.6% of its airspace open | A ribbon of ocean over 1,000 km long, from the Bahamas to past St. Martin |
+     | Flights | Scripted traffic, not that evening's: 21 blocked by the static closure, 19 of them kept flying, none above `10⁻⁷`; the independent check passes (99.6% inside) | At least 11 aircraft inside the zone; several ran low on fuel |
+
+   - What it shows: once a breakup is seen, the airspace can be closed far tighter than the precautionary ribbon, and the model puts the debris where it was found and keeps it aloft for about as long. What it misses: the debris reported on Puerto Rico and the British Virgin Islands, 600–900 km on. The NASA breakup model has no intact heavy parts such as engines, which fly furthest, and those are what a long ribbon covers.
+   - It runs Monte Carlo: 5.9 km/s is outside the surrogate's training range, and the app says so. The Monte Carlo margin is calibrated on launch breakups near 2 km/s, so its 95% coverage is not shown at this speed; the independent check is.
 
 ---
 
@@ -142,11 +158,12 @@ Live feeds come from free public services. The debris comes from our own physics
 - Risk target: the FAA sets aircraft hazard areas so that the probability of impact with debris capable of causing a casualty stays under 10⁻⁶ ([14 CFR 450.101](https://www.law.cornell.edu/cfr/text/14/450.101)(a)(3), (b)(3)), and asks for the 10⁻⁷ contour as well ([450.133](https://www.law.cornell.edu/cfr/text/14/450.133)(e)(2)(v)). Our default target, 10⁻⁷, is ten times stricter than the rule.
 - Surface hazard area: 15 J, the least impact energy that can injure an unprotected person (RCC 321-23, NASA-STD-8719.14, as cited by Pardini & Anselmo). It is a threshold for people on the ground, so the aircraft criterion does not use it; a 1 g fragment meets an aircraft at 235 m/s with at least 28 J anyway.
 
-**Scenario dates and winds.** Each scenario's breakup is ours, but it is set at the time and place of a real event and flies in that hour's winds: NOAA's GFS 0.25° model, as archived by Open-Meteo's [Historical Forecast API](https://open-meteo.com/en/docs/historical-forecast-api), at the live feed's 10 levels, each at its real height that hour ([`fetch_scenario_winds.py`](backend/scripts/fetch_scenario_winds.py), stored in `scenario_winds.json`). ECMWF's IFS model agrees to within 3 m/s at every level it archives for the two 2025 dates (it has no 2022 data).
+**Scenario dates and winds.** Each scenario's breakup is ours (the Flight 7 replay's comes from its telemetry, section 8), but it is set at the time and place of a real event and flies in that hour's winds: NOAA's GFS 0.25° model, as archived by Open-Meteo's [Historical Forecast API](https://open-meteo.com/en/docs/historical-forecast-api), at the live feed's 10 levels, each at its real height that hour ([`fetch_scenario_winds.py`](backend/scripts/fetch_scenario_winds.py), stored in `scenario_winds.json`). ECMWF's IFS model agrees to within 3 m/s at every level it archives for the two 2025 dates (it has no 2022 data).
 
 | Scenario | Time (UTC) | The real event | Strongest wind |
 |---|---|---|---|
 | Caribbean | 16 Jan 2025, 22:45 | Starship Flight 7 lifted off at 22:37 and lost telemetry at T+8:27; debris fell over the Turks and Caicos ([Spaceflight Now](https://spaceflightnow.com/2025/01/17/spacex-successfully-catches-super-heavy-booster-loses-starship-upper-stage-during-flight-7/)) | 28 m/s from 250° at 12.4 km |
+| Flight 7 replay | 16 Jan 2025, 22:48 | Starship Flight 7's flight termination at T+11:23 ([Wikipedia](https://en.wikipedia.org/wiki/Starship_flight_test_7)) | 26 m/s from 268° at 9.7 km |
 | Iberia | 4 Nov 2022, 09:00 | Spain restricted airspace over Catalonia and three other regions, 08:38–09:18, as the Long March 5B core stage passed ([Euronews](https://www.euronews.com/2022/11/04/spain-closes-airspace-and-delays-300-flights-as-chinese-rocket-debris-plummets-to-earth)) | 52 m/s from 324° at 12.0 km |
 | Cape Canaveral | 6 Mar 2025, 23:42 | Starship Flight 8 debris: ground stop at Miami from 23:42, Fort Lauderdale from 23:46 ([CBS Miami](https://www.cbsnews.com/miami/news/spacex-debris-grounds-flights-at-south-florida-airports)) | 59 m/s from 312° at 10.7 km |
 
@@ -156,9 +173,9 @@ Live feeds come from free public services. The debris comes from our own physics
 - `mc_margin.json`: the Monte Carlo engine's margin, calibrated on 120 pairs of independent runs.
 
 **Assumptions** (our values, not taken from a cited source)
-- The three scenarios' breakups (point, altitude, speed, heading) are constructed; their dates, and so their winds, are real (above).
+- The three scenarios' breakups (point, altitude, speed, heading) are constructed; their dates, and so their winds, are real (above). The Flight 7 replay's breakup point along its track is fitted to where the debris was found (section 8).
 - Scenario flights use real airlines, airports and aircraft types on a scripted schedule (departure times and levels).
-- Reentry fragments: four mass classes (25–250, 2–25, 0.2–2, 0.02–0.25 kg) and their survival table (90 / 50 / 15 / 0%). Launch fragments come from the NASA breakup model instead.
+- Reentry fragments: four mass classes (25–250, 2–25, 0.2–2, 0.02–0.25 kg) and their survival table (90 / 50 / 15 / 0%). Launch fragments come from the NASA breakup model instead; the Flight 7 replay's, breaking up at 5.9 km/s, use the same survival table by size (over 1 kg, 0.1–1 kg, 10–100 g, under 10 g).
 - A launch breakup is a rocket-body explosion in the NASA model, which is fitted to explosions in orbit. It has no intact heavy components such as engines. A tumbling fragment's drag coefficient is 1.0.
 - An airliner exposes ~400 m² to the debris and flies at 235 m/s.
 - A reentry forecast is good to ±20% of its lead time.

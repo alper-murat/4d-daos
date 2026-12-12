@@ -80,6 +80,8 @@ const DEFAULT_REQUEST: SimulationRequest = {
 /** Default breakup altitude per scenario: launch breakups lower, orbital reentry ~78 km. */
 const DEFAULT_BREAKUP_ALT_KM: Record<string, number> = {
   caribbean_breakup: 68.0,
+  // Flight 7's telemetry coasted to its flight termination (backend scenarios.py)
+  starship_flight7: 76.8,
   cape_canaveral_abort: 62.0,
   iberian_reentry: 78.0,
   tracked_reentry: 78.0,

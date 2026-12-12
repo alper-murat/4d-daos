@@ -466,6 +466,40 @@ SCENARIOS: dict[str, ScenarioDefinition] = {
         **_archived_wind("caribbean_breakup"),
         flights=_build_flights_from_specs(_CARIBBEAN_FLIGHT_SPECS),
     ),
+    # A replay of Starship Flight 7 (16 January 2025). Telemetry was lost at T+8:26 at 146 km
+    # and 21,317 km/h, near the top of the climb; the flight termination system fired at
+    # T+11:23. Coasting the telemetry state those 177 s under this model's gravity (with the
+    # curvature term) gives the state at the breakup: 76.8 km, 5,921 m/s, descending at 7.5
+    # deg. The heading is the great circle from Starbase through the Turks and Caicos, over
+    # which the ship was lost. Where along that track it broke up is not public: it is set
+    # so that the debris comes down on the Caicos Banks, where it was found. Fragments at
+    # 5.9 km/s heat like a reentry's, so the reentry survival table applies to the breakup
+    # model's size classes (over 1 kg, 0.1-1 kg, 10-100 g, under 10 g).
+    "starship_flight7": ScenarioDefinition(
+        summary=ScenarioSummary(
+            scenario_id="starship_flight7",
+            name="Starship Flight 7 · Replay",
+            subtitle="16 Jan 2025, 22:48 UTC: Ship 33 breaks up over the southern Bahamas, from its public telemetry, in that hour's winds",
+            fir_codes="KZMA (Miami) / TJZS (San Juan) / MUFH",
+            breakup_lat=22.015,
+            breakup_lon=-73.742,
+            default_breakup_alt_km=76.8,
+            heading_deg=105.5,
+            initial_speed_ms=5921.0,
+            initial_vz_ms=-780.0,
+            launch_site=LaunchSite(name="Starbase", lat=25.997, lon=-97.157),
+            map_view=MapViewConfig(
+                latitude=21.6,
+                longitude=-72.4,
+                zoom=6.1,
+                pitch=48.0,
+                bearing=10.0,
+            ),
+        ),
+        **_archived_wind("starship_flight7"),
+        flights=_build_flights_from_specs(_CARIBBEAN_FLIGHT_SPECS),
+        survival_by_class=(0.9, 0.5, 0.15, 0.0),
+    ),
     "iberian_reentry": ScenarioDefinition(
         summary=ScenarioSummary(
             scenario_id="iberian_reentry",

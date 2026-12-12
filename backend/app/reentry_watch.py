@@ -386,6 +386,7 @@ class ReentryWatch:
         self._loaded_at = 0.0
         self._screened = 0
         self._entries: dict[int, WatchEntry] = {}
+        self._records: list[dict] = []
 
     def _load(self) -> None:
         records: list[dict] | None = None
@@ -427,6 +428,7 @@ class ReentryWatch:
         self, records: list[dict], source: str, fetched: datetime | None, now: datetime
     ) -> None:
         """Estimate every object's reentry from a feed's records, as of now."""
+        self._records = records
         elements = _records_to_elements(records)
         entries: dict[int, WatchEntry] = {}
         for el in elements:
@@ -447,6 +449,11 @@ class ReentryWatch:
     def get(self, norad_id: int) -> WatchEntry | None:
         self._ensure()
         return self._entries.get(norad_id)
+
+    def feed(self) -> tuple[list[dict], str, datetime | None]:
+        """The element feed's records, where they came from, and when they were fetched."""
+        self._ensure()
+        return self._records, self._source, self._fetched
 
     def snapshot(self, now: datetime | None = None) -> dict:
         """Objects coming down from now to the horizon, soonest first, then those whose

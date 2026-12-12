@@ -405,3 +405,68 @@ export interface OrbitalBreakup {
   in_orbit: [number, number][];
   first_reentries: BreakupReentry[];
 }
+
+/** Close approaches between tracked objects (backend app/conjunctions.py) */
+export interface ConjunctionObject {
+  norad_id: number;
+  name: string;
+  kind: "satellite" | "unidentified" | "rocket_body" | "debris" | "fragment";
+  radius_m: number;
+  element_age_days: number;
+}
+
+export interface ConjunctionBurn {
+  orbits: number;
+  lead_min: number;
+  available: boolean;
+  /** Where 1 m/s puts the primary at closest approach, in the encounter plane (km) */
+  shift_km_per_ms: [number, number];
+  /** Per dv in dv_grid_ms */
+  pc: number[];
+  miss_km: number[];
+}
+
+export type ConjunctionStatus = "act" | "watch" | "low";
+
+export interface Conjunction {
+  id: string;
+  primary: ConjunctionObject;
+  secondary: ConjunctionObject;
+  tca_utc: string;
+  hours_to_tca: number;
+  miss_km: number;
+  radial_km: number;
+  rel_speed_kms: number;
+  pc: number;
+  status: ConjunctionStatus;
+  lat: number;
+  lon: number;
+  alt_km: number;
+  hbr_m: number;
+  sigma_km: [number, number];
+  encounter: { miss: [number, number]; cov: [[number, number], [number, number]] };
+  burns: ConjunctionBurn[];
+  /** [lon, lat, alt_km], +/- 15 min around closest approach */
+  track_primary: [number, number, number][];
+  track_secondary: [number, number, number][];
+}
+
+export interface ConjunctionsResponse {
+  source: string;
+  fetched_utc: string | null;
+  start_utc: string;
+  window_hours: number;
+  step_s: number;
+  report_km: number;
+  screened_count: number;
+  fragment_count: number;
+  breakup: { event: string; label: string; alt_km: number } | null;
+  encounter_count: number;
+  act_count: number;
+  watch_count: number;
+  pc_act: number;
+  pc_watch: number;
+  dv_grid_ms: number[];
+  compute_s: number;
+  conjunctions: Conjunction[];
+}

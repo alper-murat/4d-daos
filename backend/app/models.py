@@ -406,3 +406,88 @@ class WatchTrackResponse(BaseModel):
     # Ground track flown during the window: [lon, lat, minutes from nominal reentry]
     points: list[list[float]]
     nominal_lonlat: list[float]
+
+
+class ConjunctionObject(BaseModel):
+    norad_id: int
+    name: str
+    kind: Literal["satellite", "unidentified", "rocket_body", "debris", "fragment"]
+    # Assumed radius for the hard body (m)
+    radius_m: float
+    # Age of its elements at the close approach (days); sets its position uncertainty
+    element_age_days: float
+
+
+class ConjunctionBurn(BaseModel):
+    """An along-track burn by the primary this many of its orbits before the close approach."""
+
+    orbits: float
+    lead_min: float
+    # False when the close approach is sooner than the lead
+    available: bool
+    # Where 1 m/s moves the primary at closest approach, in the encounter plane (km)
+    shift_km_per_ms: list[float]
+    # Probability and miss distance for each dv in dv_grid_ms
+    pc: list[float]
+    miss_km: list[float]
+
+
+class ConjunctionEncounter(BaseModel):
+    # Miss vector (km) and combined position covariance (km^2) in the encounter plane
+    miss: list[float]
+    cov: list[list[float]]
+
+
+class Conjunction(BaseModel):
+    """A close approach in the screening window (app/conjunctions.py)."""
+
+    id: str
+    # The primary is the object that would manoeuvre: a satellite over debris, then the larger
+    primary: ConjunctionObject
+    secondary: ConjunctionObject
+    tca_utc: str
+    hours_to_tca: float
+    miss_km: float
+    radial_km: float
+    rel_speed_kms: float
+    pc: float
+    status: Literal["act", "watch", "low"]
+    # Where the primary is at closest approach
+    lat: float
+    lon: float
+    alt_km: float
+    hbr_m: float
+    # 1-sigma of the combined uncertainty along the encounter plane's principal axes (km)
+    sigma_km: list[float]
+    encounter: ConjunctionEncounter
+    burns: list[ConjunctionBurn]
+    # Both objects +/- 15 min around closest approach: [lon, lat, alt_km]
+    track_primary: list[list[float]]
+    track_secondary: list[list[float]]
+
+
+class ConjunctionBreakup(BaseModel):
+    event: str
+    label: str
+    alt_km: float
+
+
+class ConjunctionsResponse(BaseModel):
+    source: str
+    fetched_utc: str | None
+    start_utc: str
+    window_hours: float
+    step_s: float
+    report_km: float
+    screened_count: int
+    fragment_count: int
+    breakup: ConjunctionBreakup | None
+    encounter_count: int
+    act_count: int
+    watch_count: int
+    pc_act: float
+    pc_watch: float
+    dv_grid_ms: list[float]
+    compute_s: float
+    # The highest-probability close approaches, most likely first
+    conjunctions: list[Conjunction]

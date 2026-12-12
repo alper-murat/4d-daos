@@ -609,7 +609,9 @@ class BreakupService:
         self._runs: OrderedDict[tuple[str, int, str], tuple[BreakupCloud, list[WatchEntry], dict]] = OrderedDict()
         self._entries: dict[int, WatchEntry] = {}
 
-    def run(self, event_key: str, alt_km: float, now: datetime | None = None) -> dict:
+    def _ensure_run(
+        self, event_key: str, alt_km: float, now: datetime | None
+    ) -> tuple[BreakupCloud, list[WatchEntry], dict]:
         if event_key not in EVENTS:
             raise ValueError(f"Unknown breakup event: {event_key}")
         now = now or datetime.now(timezone.utc)
@@ -620,20 +622,28 @@ class BreakupService:
         with self._lock:
             if key in self._runs:
                 self._runs.move_to_end(key)
-                cloud, entries, payload = self._runs[key]
-            else:
-                cloud = simulate_breakup(event_key, alt, epoch)
-                order = np.argsort(cloud.decay_s)
-                order = [int(j) for j in order if np.isfinite(cloud.decay_s[j])]
-                entries = [fragment_entry(cloud, j) for j in order[:40]]
-                entries.sort(key=lambda en: en.reentry_utc)
-                payload = describe_cloud(cloud, entries)
-                self._runs[key] = (cloud, entries, payload)
-                while len(self._runs) > self._keep:
-                    self._runs.popitem(last=False)
+                return self._runs[key]
+            cloud = simulate_breakup(event_key, alt, epoch)
+            order = np.argsort(cloud.decay_s)
+            order = [int(j) for j in order if np.isfinite(cloud.decay_s[j])]
+            entries = [fragment_entry(cloud, j) for j in order[:40]]
+            entries.sort(key=lambda en: en.reentry_utc)
+            payload = describe_cloud(cloud, entries)
+            self._runs[key] = (cloud, entries, payload)
+            while len(self._runs) > self._keep:
+                self._runs.popitem(last=False)
+            return cloud, entries, payload
+
+    def run(self, event_key: str, alt_km: float, now: datetime | None = None) -> dict:
+        _, entries, payload = self._ensure_run(event_key, alt_km, now)
+        with self._lock:
             # The most recent run's fragments are the ones the planner can be pointed at
             self._entries = {en.elements.norad_id: en for en in entries}
         return payload
+
+    def cloud(self, event_key: str, alt_km: float, now: datetime | None = None) -> BreakupCloud:
+        """The cloud a run with these settings shows (run now if it isn't kept)."""
+        return self._ensure_run(event_key, alt_km, now)[0]
 
     def get(self, fragment_id: int) -> WatchEntry | None:
         return self._entries.get(fragment_id)

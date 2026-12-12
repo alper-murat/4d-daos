@@ -1,4 +1,5 @@
 import type {
+  ConjunctionsResponse,
   GlobalPlanesResponse,
   NotamResponse,
   OrbitalBreakup,
@@ -119,6 +120,22 @@ export async function fetchOrbitalBreakup(
   const res = await fetch(`${API_BASE}/orbital-breakup?${q}`, { signal });
   if (!res.ok) {
     throw new Error(`Breakup simulation failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchConjunctions(
+  breakup: { event: string; altKm: number } | null,
+  signal?: AbortSignal
+): Promise<ConjunctionsResponse> {
+  const q = new URLSearchParams();
+  if (breakup) {
+    q.set("breakup_event", breakup.event);
+    q.set("breakup_alt_km", String(breakup.altKm));
+  }
+  const res = await fetch(`${API_BASE}/conjunctions${q.toString() ? `?${q}` : ""}`, { signal });
+  if (!res.ok) {
+    throw new Error(`Conjunction screening failed (${res.status})`);
   }
   return res.json();
 }

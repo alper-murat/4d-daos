@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Crosshair, PanelLeftClose, RefreshCw } from "lucide-react";
 import type {
   BreakupEventKey,
+  ConjunctionsResponse,
   EngineMode,
   OrbitalBreakup,
   SensorLocks,
@@ -11,10 +12,11 @@ import type {
 } from "../types";
 import { WatchlistTab, fmtSpan, fmtUtc } from "./WatchlistTab";
 import { BreakupTab } from "./BreakupTab";
+import { ConjunctionsTab } from "./ConjunctionsTab";
 import { type CloudModel, FRAGMENT_ID_BASE } from "../breakup";
 
 type ControlTab = "setup" | "whatif" | "bands" | "space";
-type SpaceView = "reentries" | "breakup";
+type SpaceView = "reentries" | "breakup" | "conjunctions";
 
 interface ControlPanelProps {
   request: SimulationRequest;
@@ -51,6 +53,15 @@ interface ControlPanelProps {
   onScrubBreakup: (p: number) => void;
   breakupPlaying: boolean;
   onToggleBreakupPlay: () => void;
+  conjunctions: ConjunctionsResponse | null;
+  conjunctionsLoading: boolean;
+  conjunctionsError: string | null;
+  onScreenConjunctions: () => void;
+  onClearConjunctions: () => void;
+  conjunctionsWithBreakup: boolean;
+  onToggleConjunctionsBreakup: () => void;
+  selectedConjunction: string | null;
+  onSelectConjunction: (id: string | null) => void;
 }
 
 const SENSOR_CHIPS: [keyof SensorLocks, string][] = [
@@ -147,6 +158,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onScrubBreakup,
   breakupPlaying,
   onToggleBreakupPlay,
+  conjunctions,
+  conjunctionsLoading,
+  conjunctionsError,
+  onScreenConjunctions,
+  onClearConjunctions,
+  conjunctionsWithBreakup,
+  onToggleConjunctionsBreakup,
+  selectedConjunction,
+  onSelectConjunction,
 }) => {
   const [tab, setTab] = useState<ControlTab>("setup");
   const [spaceView, setSpaceView] = useState<SpaceView>("reentries");
@@ -560,11 +580,32 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             <button
               className={`seg ${spaceView === "breakup" ? "on" : ""}`}
               onClick={() => setSpaceView("breakup")}
+              title="Simulate a breakup in orbit and its fragment cloud"
             >
-              Breakup cloud
+              Breakup
+            </button>
+            <button
+              className={`seg ${spaceView === "conjunctions" ? "on" : ""}`}
+              onClick={() => setSpaceView("conjunctions")}
+              title="Close approaches between tracked objects in the next day"
+            >
+              Conjunctions
             </button>
           </div>
-          {spaceView === "reentries" ? (
+          {spaceView === "conjunctions" ? (
+            <ConjunctionsTab
+              data={conjunctions}
+              loading={conjunctionsLoading}
+              error={conjunctionsError}
+              onScreen={onScreenConjunctions}
+              onClear={onClearConjunctions}
+              breakupLabel={breakup ? `${breakup.label}, ${Math.round(breakup.alt_km)} km` : null}
+              includeBreakup={conjunctionsWithBreakup}
+              onToggleBreakup={onToggleConjunctionsBreakup}
+              selectedId={selectedConjunction}
+              onSelect={onSelectConjunction}
+            />
+          ) : spaceView === "reentries" ? (
             <WatchlistTab
               watchlist={watchlist}
               error={watchlistError}

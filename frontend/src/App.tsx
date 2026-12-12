@@ -9,6 +9,7 @@ import {
 import {
   fetchGlobalPlanes,
   fetchLiveSpaceCatalog,
+  fetchConjunctions,
   fetchNotam,
   fetchOrbitalBreakup,
   fetchReentryWatchlist,
@@ -40,6 +41,7 @@ import {
 import type {
   BreakupEventKey,
   ConjunctionAlert,
+  ConjunctionsResponse,
   GlobalPlaneTuple,
   NotamResponse,
   OrbitalBreakup,
@@ -462,6 +464,90 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (breakupPlaying && breakupP >= 1) setBreakupPlaying(false);
   }, [breakupPlaying, breakupP]);
+
+  // Close approaches between tracked objects in the next day (and the breakup's fragments)
+  const [conjunctions, setConjunctions] = useState<ConjunctionsResponse | null>(null);
+  const [conjunctionsLoading, setConjunctionsLoading] = useState<boolean>(false);
+  const [conjunctionsError, setConjunctionsError] = useState<string | null>(null);
+  const [conjunctionsWithBreakup, setConjunctionsWithBreakup] = useState<boolean>(true);
+  const [selectedConjunction, setSelectedConjunction] = useState<string | null>(null);
+  const conjunctionsCtrlRef = useRef<AbortController | null>(null);
+  const conjunctionsRef = useRef<ConjunctionsResponse | null>(null);
+  conjunctionsRef.current = conjunctions;
+
+  const runConjunctions = useCallback(async (withBreakup: boolean, brk: OrbitalBreakup | null) => {
+    conjunctionsCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    conjunctionsCtrlRef.current = ctrl;
+    setConjunctionsLoading(true);
+    setConjunctionsError(null);
+    try {
+      const res = await fetchConjunctions(
+        withBreakup && brk ? { event: brk.event, altKm: brk.alt_km } : null,
+        ctrl.signal
+      );
+      if (ctrl.signal.aborted) return;
+      const first = conjunctionsRef.current === null;
+      setConjunctions(res);
+      setSelectedConjunction((id) => (id && res.conjunctions.some((c) => c.id === id) ? id : null));
+      if (first && res.conjunctions.length > 0) {
+        // Out to the globe, over the most likely one
+        const top = res.conjunctions[0];
+        setSpotlight(false);
+        setCameraPitch(0);
+        setCameraBearing(0);
+        setCameraCommand((prev) => ({
+          center: [top.lon, top.lat],
+          zoom: 1.6,
+          pitch: 0,
+          bearing: 0,
+          duration: 1800,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      }
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") setConjunctionsError((err as Error).message);
+    } finally {
+      if (conjunctionsCtrlRef.current === ctrl) setConjunctionsLoading(false);
+    }
+  }, []);
+
+  const handleScreenConjunctions = useCallback(() => {
+    runConjunctions(conjunctionsWithBreakup, breakup);
+  }, [runConjunctions, conjunctionsWithBreakup, breakup]);
+
+  const handleClearConjunctions = useCallback(() => {
+    conjunctionsCtrlRef.current?.abort();
+    setConjunctions(null);
+    setSelectedConjunction(null);
+    setConjunctionsLoading(false);
+  }, []);
+
+  // Re-screen when the breakup the screening should include changes (run, re-run, cleared)
+  const breakupKey = breakup ? `${breakup.event}|${breakup.alt_km}|${breakup.epoch_utc}` : null;
+  useEffect(() => {
+    const have = conjunctionsRef.current;
+    if (!have) return;
+    const want = conjunctionsWithBreakup && breakup ? `${breakup.event}|${breakup.alt_km}` : null;
+    const got = have.breakup ? `${have.breakup.event}|${have.breakup.alt_km}` : null;
+    if (want !== got) runConjunctions(conjunctionsWithBreakup, breakup);
+  }, [breakupKey, conjunctionsWithBreakup]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleSelectConjunction = useCallback((id: string | null) => {
+    setSelectedConjunction(id);
+    const c = id ? conjunctionsRef.current?.conjunctions.find((x) => x.id === id) : null;
+    if (c) {
+      setSpotlight(false);
+      setCameraPitch(0);
+      setCameraCommand((prev) => ({
+        center: [c.lon, c.lat],
+        zoom: 2.3,
+        pitch: 0,
+        duration: 1400,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    }
+  }, []);
 
   const breakupModel = useMemo(() => (breakup ? prepareCloud(breakup) : null), [breakup]);
   const breakupHours = sliderToHours(breakupP);
@@ -972,6 +1058,9 @@ export const App: React.FC = () => {
         spotlight={spotlight}
         watchTrack={spotlight ? null : watchTrack}
         breakupCloud={spotlight ? null : breakupCloud}
+        conjunctions={spotlight ? null : conjunctions?.conjunctions ?? null}
+        selectedConjunction={selectedConjunction}
+        onSelectConjunction={handleSelectConjunction}
         insetLeft={leftOpen ? 282 : 0}
         insetRight={rightOpen ? 310 : 0}
       />
@@ -1193,6 +1282,15 @@ export const App: React.FC = () => {
           onScrubBreakup={handleScrubBreakup}
           breakupPlaying={breakupPlaying}
           onToggleBreakupPlay={handleToggleBreakupPlay}
+          conjunctions={conjunctions}
+          conjunctionsLoading={conjunctionsLoading}
+          conjunctionsError={conjunctionsError}
+          onScreenConjunctions={handleScreenConjunctions}
+          onClearConjunctions={handleClearConjunctions}
+          conjunctionsWithBreakup={conjunctionsWithBreakup}
+          onToggleConjunctionsBreakup={() => setConjunctionsWithBreakup((v) => !v)}
+          selectedConjunction={selectedConjunction}
+          onSelectConjunction={handleSelectConjunction}
         />
       ) : (
         <button
@@ -1307,7 +1405,11 @@ export const App: React.FC = () => {
       {!showVerticalRadar && (
         <div
           className="map-legend glass-panel"
-          style={{ left: leftOpen ? 296 : 10 }}
+          style={{
+            left: leftOpen ? 296 : 10,
+            // Wrap before the camera strip and the right panel
+            maxWidth: `calc(100% - ${(leftOpen ? 296 : 10) + (rightOpen ? 324 : 10) + 46}px)`,
+          }}
         >
           {spotlight ? (
             <>
@@ -1354,6 +1456,14 @@ export const App: React.FC = () => {
             <span className="legend-item" title="Fragments of the breakup still in orbit, and the orbit it happened in">
               <span className="legend-dot" style={{ background: "#fb923c" }} />
               Breakup fragments
+            </span>
+          )}
+          {isGlobeMode && conjunctions && !spotlight && (
+            <span className="legend-item" title="Where each close approach happens, by its chance of collision">
+              <span className="legend-ring" style={{ borderColor: "#ef4444" }} />
+              <span className="legend-ring" style={{ borderColor: "#fbbf24" }} />
+              <span className="legend-ring" style={{ borderColor: "#10b981" }} />
+              Close approaches
             </span>
           )}
           {isGlobeMode && showSpaceLayer && (

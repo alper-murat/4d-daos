@@ -39,7 +39,16 @@ import {
 } from "../utils/meteorGraphics";
 import { slicesByBand } from "../closure";
 import type { CloudPoint } from "../breakup";
+import { PRIMARY_COLOR, SECONDARY_COLOR, STATUS_COLOR, fmtOdds } from "./ConjunctionsTab";
+import { fmtUtc } from "./WatchlistTab";
+
+const CONJUNCTION_STATUS_TEXT: Record<Conjunction["status"], string> = {
+  act: "act: above 1 in 10,000",
+  watch: "watch: above 1 in a million",
+  low: "low: under 1 in a million",
+};
 import type {
+  Conjunction,
   ConjunctionAlert,
   FlightPathResult,
   GlobalPlaneTuple,
@@ -398,6 +407,10 @@ interface MapViewportProps {
   watchTrack?: WatchTrack | null;
   /** Breakup in orbit: fragments still up, and the parent's orbit, at the scrubbed time */
   breakupCloud?: BreakupCloudView | null;
+  /** Close approaches in the next day, where they happen; the selected one with both tracks */
+  conjunctions?: Conjunction[] | null;
+  selectedConjunction?: string | null;
+  onSelectConjunction?: (id: string | null) => void;
 }
 
 export interface BreakupCloudView {
@@ -600,6 +613,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   insetRight,
   watchTrack,
   breakupCloud,
+  conjunctions,
+  selectedConjunction,
+  onSelectConjunction,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -2686,6 +2702,133 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       }
     }
 
+    // 13. Close approaches: where each happens (at the primary's altitude), coloured by its
+    // chance of collision; the selected one with both objects' tracks around closest approach.
+    if (conjunctions && conjunctions.length > 0 && (isGlobeMode || mapZoom <= 4.1)) {
+      const toVis = (altKm: number) => altKm * 1000 * ORBIT_VISUAL_EXAGGERATION;
+      const hex = (h: string, a: number): [number, number, number, number] => [
+        parseInt(h.slice(1, 3), 16),
+        parseInt(h.slice(3, 5), 16),
+        parseInt(h.slice(5, 7), 16),
+        a,
+      ];
+      const visible = (lon: number, lat: number, z: number) => !globeVisible || globeVisible(lon, lat, z);
+      const markers = conjunctions
+        .map((c) => ({ c, position: [c.lon, c.lat, toVis(c.alt_km)] as [number, number, number] }))
+        .filter((m) => visible(m.position[0], m.position[1], m.position[2]))
+        // Most likely on top
+        .reverse();
+      layers.push(
+        new ScatterplotLayer<(typeof markers)[number]>({
+          id: "conjunction-markers",
+          data: markers,
+          pickable: true,
+          radiusUnits: "pixels",
+          getPosition: (d) => d.position,
+          getRadius: (d) => (d.c.id === selectedConjunction ? 8 : d.c.status === "act" ? 6 : 4.5),
+          filled: true,
+          getFillColor: (d) => hex(STATUS_COLOR[d.c.status], d.c.id === selectedConjunction ? 90 : 40),
+          stroked: true,
+          lineWidthUnits: "pixels",
+          getLineWidth: (d) => (d.c.id === selectedConjunction ? 2.5 : 1.8),
+          getLineColor: (d) => hex(STATUS_COLOR[d.c.status], 240),
+          updateTriggers: { getRadius: [selectedConjunction], getFillColor: [selectedConjunction], getLineWidth: [selectedConjunction] },
+          parameters: { depthCompare: "always" as const },
+          onClick: (info) => {
+            const d = info.object as (typeof markers)[number] | undefined;
+            if (d && onSelectConjunction) onSelectConjunction(d.c.id === selectedConjunction ? null : d.c.id);
+          },
+          onHover: (info) => {
+            const d = info.object as (typeof markers)[number] | undefined;
+            if (!d) {
+              setHoverInfo(null);
+              return;
+            }
+            const c = d.c;
+            const dist = c.miss_km < 1 ? `${Math.round(c.miss_km * 1000)} m` : `${c.miss_km.toFixed(1)} km`;
+            const when =
+              c.hours_to_tca < 1 ? `in ${Math.max(1, Math.round(c.hours_to_tca * 60))} min` : `in ${c.hours_to_tca.toFixed(1)} h`;
+            setHoverInfo({
+              x: info.x,
+              y: info.y,
+              title: `${c.primary.name} × ${c.secondary.name}`,
+              lines: [
+                `Closest ${fmtUtc(c.tca_utc)} (${when}), ${Math.round(c.alt_km)} km up`,
+                `${dist} apart at ${c.rel_speed_kms.toFixed(1)} km/s`,
+                `Chance of collision ${fmtOdds(c.pc)} (${CONJUNCTION_STATUS_TEXT[c.status]})`,
+                c.id === selectedConjunction ? "Click to deselect" : "Click for the tracks and an avoidance burn",
+              ],
+            });
+          },
+        })
+      );
+      const sel = conjunctions.find((c) => c.id === selectedConjunction);
+      if (sel) {
+        const segments = (pts: [number, number, number][]) => {
+          const segs: [number, number, number][][] = [];
+          let cur: [number, number, number][] = [];
+          let prevLon: number | null = null;
+          for (const [lon, lat, alt] of pts) {
+            const z = toVis(alt);
+            const ok = visible(lon, lat, z);
+            if (!ok || (prevLon !== null && Math.abs(lon - prevLon) > 180)) {
+              if (cur.length > 1) segs.push(cur);
+              cur = [];
+            }
+            prevLon = lon;
+            if (ok) cur.push([lon, lat, z]);
+          }
+          if (cur.length > 1) segs.push(cur);
+          return segs;
+        };
+        const tracks = [
+          ...segments(sel.track_secondary).map((path) => ({ path, color: hex(SECONDARY_COLOR, 220) })),
+          ...segments(sel.track_primary).map((path) => ({ path, color: hex(PRIMARY_COLOR, 230) })),
+        ];
+        const at: [number, number, number] = [sel.lon, sel.lat, toVis(sel.alt_km)];
+        layers.push(
+          new PathLayer<(typeof tracks)[number]>({
+            id: "conjunction-tracks",
+            data: tracks,
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d.path,
+            getColor: (d) => d.color,
+            getWidth: 2,
+            parameters: { depthCompare: "always" as const },
+          })
+        );
+        if (visible(at[0], at[1], at[2])) {
+          const dist = sel.miss_km < 1 ? `${Math.round(sel.miss_km * 1000)} m` : `${sel.miss_km.toFixed(1)} km`;
+          layers.push(
+            new TextLayer<{ position: [number, number, number]; text: string }>({
+              id: "conjunction-label",
+              data: [
+                {
+                  position: at,
+                  text: `${sel.primary.name} x ${sel.secondary.name}: ${dist} apart, ${fmtOdds(sel.pc)}`,
+                },
+              ],
+              pickable: false,
+              getPosition: (d) => d.position,
+              getText: (d) => d.text,
+              getSize: 11,
+              getColor: [236, 236, 238, 235],
+              getTextAnchor: "start",
+              getPixelOffset: [12, -14],
+              fontFamily: "Inter, system-ui, sans-serif",
+              background: true,
+              getBackgroundColor: [17, 18, 21, 215],
+              getBorderColor: hex(STATUS_COLOR[sel.status], 150),
+              getBorderWidth: 1,
+              backgroundPadding: [5, 3],
+              parameters: { depthCompare: "always" as const },
+            })
+          );
+        }
+      }
+    }
+
     overlayRef.current.setProps({ layers: layers as never[] });
   }, [
     sim,
@@ -2713,6 +2856,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     spotlight,
     watchTrack,
     breakupCloud,
+    conjunctions,
+    selectedConjunction,
+    onSelectConjunction,
   ]);
 
   return (

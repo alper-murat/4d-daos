@@ -26,6 +26,7 @@ from .airspace import (
 from .global_traffic import global_traffic_cache
 from .ml_surrogate import surrogate_engine
 from .models import (
+    ConjunctionsResponse,
     EngineMetrics,
     GlobalPlanesResponse,
     NotamResponse,
@@ -94,6 +95,7 @@ def build_reentry_window(
             for lon, lat in zip(lons, lats)
         ],
     )
+from .conjunctions import conjunction_service
 from .orbital_breakup import EVENTS as BREAKUP_EVENTS, FRAGMENT_ID_BASE, breakup_service
 from .reentry_watch import reentry_watch, window_track
 from .space_catalog import space_catalog_cache
@@ -545,6 +547,18 @@ def get_orbital_breakup(
     if event not in BREAKUP_EVENTS:
         raise HTTPException(status_code=400, detail=f"Unknown breakup event: {event}")
     return breakup_service.run(event, alt_km)
+
+
+@app.get("/api/conjunctions", response_model=ConjunctionsResponse)
+def get_conjunctions(
+    breakup_event: str | None = Query(None),
+    breakup_alt_km: float | None = Query(None, ge=300.0, le=1000.0),
+) -> dict:
+    """Close approaches in the next 24 h between tracked objects (SGP4 on the SatNOGS feed),
+    and a breakup's fragments if one is given, with collision probability and avoidance burns."""
+    if breakup_event is not None and breakup_event not in BREAKUP_EVENTS:
+        raise HTTPException(status_code=400, detail=f"Unknown breakup event: {breakup_event}")
+    return conjunction_service.run(breakup_event, breakup_alt_km)
 
 
 @app.get("/api/reentry/watchlist", response_model=WatchlistResponse)

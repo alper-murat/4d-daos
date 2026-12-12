@@ -59,6 +59,7 @@ import { footprintFrame } from "../utils/footprintFx";
 import { dashRing, hazardArea } from "../utils/hazardArea";
 import { windFlowFrame, type WindStreak } from "../utils/windFlow";
 import { reentryWindowFrame } from "../utils/reentryWindowFx";
+import { declutterLabels, LABEL_PRIORITY, labelCollision, overlayViewport, spreadStack } from "../utils/labelCollision";
 import { cooledColor, debrisTrails, ENGINE_MIN_KG, SIZE_RGB, touchdowns, type Touchdown, type Trail } from "../utils/debrisSizeFx";
 import { FAA_CLOSED_MIN, FAA_ZONES, recordComparison, ringAreaKm2, type FaaZone } from "../utils/flight7Record";
 import { BAND_RGB, closedShare, lonLatAt, nowPlane, spaceTimeData, staticLabelAt, type Pos as StPos, type Slab, type StFlight } from "../utils/spaceTime";
@@ -236,38 +237,41 @@ interface SliceVisualStyle {
   pillarLine: [number, number, number, number];
 }
 
+// Glass, not paint: faint fills, so the debris, touchdowns and traffic inside stay readable, and
+// bright rims that carry each band's shape. The core (where the fragments are) is a shade denser
+// than the conformal margin round it.
 const STRATUM_PALETTE: Record<string, SliceVisualStyle> = {
   FL360_450: {
-    outerFill: [225, 29, 72, 96],
-    innerFill: [244, 63, 94, 142],
-    ceilingLine: [253, 164, 175, 245],
-    floorLine: [251, 113, 133, 170],
-    coreLine: [255, 228, 230, 225],
-    pillarLine: [253, 164, 175, 145],
+    outerFill: [225, 29, 72, 22],
+    innerFill: [244, 63, 94, 40],
+    ceilingLine: [253, 164, 175, 255],
+    floorLine: [251, 113, 133, 200],
+    coreLine: [255, 228, 230, 235],
+    pillarLine: [253, 164, 175, 165],
   },
   FL280_360: {
-    outerFill: [234, 88, 12, 90],
-    innerFill: [249, 115, 22, 134],
-    ceilingLine: [253, 186, 116, 240],
-    floorLine: [251, 146, 60, 165],
-    coreLine: [255, 237, 213, 215],
-    pillarLine: [253, 186, 116, 140],
+    outerFill: [234, 88, 12, 20],
+    innerFill: [249, 115, 22, 38],
+    ceilingLine: [253, 186, 116, 255],
+    floorLine: [251, 146, 60, 195],
+    coreLine: [255, 237, 213, 225],
+    pillarLine: [253, 186, 116, 160],
   },
   FL180_280: {
-    outerFill: [217, 119, 6, 84],
-    innerFill: [245, 158, 11, 126],
-    ceilingLine: [252, 211, 77, 235],
-    floorLine: [251, 191, 36, 160],
-    coreLine: [254, 243, 199, 210],
-    pillarLine: [252, 211, 77, 135],
+    outerFill: [217, 119, 6, 19],
+    innerFill: [245, 158, 11, 36],
+    ceilingLine: [252, 211, 77, 250],
+    floorLine: [251, 191, 36, 190],
+    coreLine: [254, 243, 199, 220],
+    pillarLine: [252, 211, 77, 155],
   },
   SFC_180: {
-    outerFill: [202, 138, 4, 78],
-    innerFill: [234, 179, 8, 118],
-    ceilingLine: [254, 240, 138, 225],
-    floorLine: [250, 204, 21, 150],
-    coreLine: [254, 249, 195, 200],
-    pillarLine: [254, 240, 138, 125],
+    outerFill: [202, 138, 4, 18],
+    innerFill: [234, 179, 8, 34],
+    ceilingLine: [254, 240, 138, 245],
+    floorLine: [250, 204, 21, 180],
+    coreLine: [254, 249, 195, 210],
+    pillarLine: [254, 240, 138, 145],
   },
 };
 
@@ -1649,6 +1653,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         }),
         new TextLayer<{ position: [number, number, number]; text: string }>({
           id: "static-closure-outline-label",
+          ...labelCollision(LABEL_PRIORITY.staticOutline),
           // deck.gl's default font atlas is ASCII only
           data: [
             {
@@ -1731,6 +1736,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       );
       faaLabel = new TextLayer<{ position: [number, number, number]; text: string; small?: boolean }>({
         id: "faa-zone-label",
+        ...labelCollision(LABEL_PRIORITY.faaZone),
         // ASCII only (deck.gl's default font atlas)
         data: [
           {
@@ -1878,6 +1884,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             },
             getElevation: (sl) => getStratifiedBandZ(sl, verticalScale).elevZ,
             getFillColor: (sl) => tint(getSliceVisualStyle(sl).outerFill, sl),
+            parameters: { depthWriteEnabled: false },
             onHover: (info) => {
               if (info.object) {
                 const sl = info.object;
@@ -1913,6 +1920,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             },
             getElevation: (sl) => getStratifiedBandZ(sl, verticalScale).elevZ,
             getFillColor: (sl) => tint(getSliceVisualStyle(sl).innerFill, sl),
+            parameters: { depthWriteEnabled: false },
           }),
           new PathLayer<{
             path: [number, number, number][];
@@ -1945,6 +1953,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         layers.push(
           new TextLayer<(typeof reopened)[number]>({
             id: "daos-reopened-labels",
+            ...labelCollision(LABEL_PRIORITY.reopened),
             data: reopened,
             pickable: false,
             getPosition: (d) => [d.lon, d.lat, d.upperM * verticalScale],
@@ -2063,6 +2072,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           }),
           new TextLayer<FiledGhost>({
             id: "flight-filed-ghost-labels",
+            ...labelCollision(LABEL_PRIORITY.filedGhost),
             data: dec.ghosts.slice(0, 8),
             pickable: false,
             getPosition: (d) => d.position,
@@ -2254,6 +2264,13 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       layers.push(
         new TextLayer<(typeof aircraftMarkers)[number]>({
           id: "atc-flight-tags",
+          ...labelCollision<{ flight: { callsign: string; daos_status: string } }>((d) =>
+            d.flight.callsign === selectedCallsign
+              ? LABEL_PRIORITY.selectedFlight
+              : d.flight.daos_status === "HELD"
+              ? LABEL_PRIORITY.heldFlight
+              : LABEL_PRIORITY.flight
+          ),
           data: maneuverHalos.slice(0, 18),
           pickable: false,
           billboard: true,
@@ -2515,6 +2532,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         layers.push(
           new TextLayer<NearMissGhost>({
             id: "near-miss-labels",
+            ...labelCollision(LABEL_PRIORITY.nearMiss),
             // deck.gl's default font atlas is ASCII only
             data: [labelled],
             pickable: false,
@@ -2598,6 +2616,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           }),
           new TextLayer<{ position: [number, number, number]; text: string }>({
             id: "wind-flow-labels",
+            ...labelCollision(LABEL_PRIORITY.wind),
             data: wind.labels,
             pickable: false,
             getPosition: (d) => d.position,
@@ -2694,6 +2713,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         }),
         new TextLayer<{ position: [number, number, number]; text: string; small: boolean }>({
           id: "ascent-labels",
+          ...labelCollision(LABEL_PRIORITY.ascent),
           data: [
             { position: af.head, text: af.label, small: false },
             ...(ascent.launch_site ? [{ position: af.pad, text: ascent.launch_site, small: true }] : []),
@@ -2844,6 +2864,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         }),
         new TextLayer<{ position: [number, number, number]; text: string }>({
           id: "reentry-window-label",
+          ...labelCollision(LABEL_PRIORITY.reentryWindow),
           // Under the breakup marker: the window ends are often off-screen
           data: [wf.label],
           pickable: false,
@@ -2932,6 +2953,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         }),
         new TextLayer<{ position: [number, number, number]; text: string }>({
           id: "tracked-window-label",
+          ...labelCollision(LABEL_PRIORITY.trackedWindow),
           data: [
             {
               position: [nLon, nLat, z],
@@ -3031,6 +3053,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         }),
         new TextLayer<{ position: [number, number, number]; text: string; locked: boolean; left: boolean }>({
           id: "sensor-labels",
+          ...labelCollision(LABEL_PRIORITY.sensor),
           data: [...sf.sites.map((d) => ({ position: d.position, text: d.text, locked: d.locked, left: false })), ...sf.labels],
           pickable: false,
           getPosition: (d) => d.position,
@@ -3141,6 +3164,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         layers.push(
           new TextLayer<{ position: [number, number, number]; text: string }>({
             id: "debris-footprint-label",
+            ...labelCollision(LABEL_PRIORITY.footprint),
             data: [
               {
                 position: footprint.center,
@@ -3196,6 +3220,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         layers.push(
           new TextLayer<{ position: [number, number, number]; text: string }>({
             id: "surface-hazard-label",
+            ...labelCollision(LABEL_PRIORITY.hazardArea),
             data: [{ position: [hazard.bottom[0], hazard.bottom[1], 0], text }],
             pickable: false,
             getPosition: (d) => d.position,
@@ -3593,6 +3618,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       layers.push(
         new TextLayer<{ position: [number, number, number]; text: string }>({
           id: "debris-engine-label",
+          ...labelCollision(LABEL_PRIORITY.engines),
           // ASCII only (deck.gl's default font atlas)
           data: [
             {
@@ -3784,6 +3810,14 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           });
         }
 
+        // Zoomed out, the bands' heights crowd together on screen: spread the ladder's labels
+        // to a label's height apart, round their middle, so all of them stay readable
+        spreadStack(
+          skyLabels.slice(skyLabels.length - activeForLabels.length),
+          overlayViewport(overlayRef.current),
+          15
+        );
+
         if (activeForLabels.length >= 2 && Number.isFinite(minMidZ) && Number.isFinite(maxMidZ)) {
           ladderLeaders.push([
             [ladderLon, ladderLat, minMidZ],
@@ -3821,6 +3855,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         anchor: "start" | "middle";
       }>({
         id: "sky-callout-labels",
+        ...labelCollision<{ text: string }>((d) => (d.text.startsWith("BREAKUP") ? LABEL_PRIORITY.breakup : LABEL_PRIORITY.bandLadder), 0),
         data: visibleSkyLabels,
         pickable: false,
         billboard: true,
@@ -4262,6 +4297,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           }),
           new TextLayer<{ position: [number, number, number]; text: string }>({
             id: "breakup-point-label",
+            ...labelCollision(LABEL_PRIORITY.breakup),
             data: [{ position: [bLon, bLat, bZ], text: "Breakup in orbit" }],
             pickable: false,
             getPosition: (d) => d.position,
@@ -4408,9 +4444,12 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     }
 
     if (faaLabel) layers.push(faaLabel);
-    overlayRef.current.setProps({
-      layers: (spaceMode ? layers.filter((l) => isSpaceLayerId((l as { id: string }).id)) : layers) as never[],
-    });
+    // Overlapping labels give way to the more important one (utils/labelCollision.ts), projected
+    // with the overlay's own viewport (it follows the terrain), from its last frame
+    const shown = spaceMode
+      ? layers.filter((l) => isSpaceLayerId((l as { id: string }).id))
+      : declutterLabels(layers, overlayViewport(overlayRef.current));
+    overlayRef.current.setProps({ layers: shown as never[] });
   }, [
     sim,
     frameTimeDiscrete,

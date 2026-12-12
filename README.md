@@ -104,6 +104,7 @@ flowchart LR
    - **Op. Telem** (1.5 km 1σ), **ATC Radar** (2.0 km) and **Space IR** (2.5 km) each give a breakup-position estimate. The backend fuses the locked ones with the 2.5 km trajectory prior by inverse-variance weighting (`app/sensors.py`): all three give σ ≈ 0.99 km, radar alone 1.56 km, none 2.5 km.
    - The dispersion is calibrated with every sensor locked, so the operator's uncertainty setting is scaled by σ_fused / σ_all-locked (limited to the modelled 0.8–2.5×). Both engines run with that scale, so a lost track widens the initial scatter, the conformal margin and the routed hazard volumes. The map draws exactly the volumes the router used.
    - Simplification: one fused position error scales the whole dispersion, including the velocity spread and wind error that tracking sensors don't really observe.
+   - **On the map** ([`frontend/src/utils/sensorFx.ts`](frontend/src/utils/sensorFx.ts)): the telemetry station and the range radar on the ground and the infrared satellite in geostationary orbit, each linked to what it tracks: the vehicle while it climbs, then the centre of the debris cloud. The telemetry downlink streams as dashes, the radar's beam fans out on the ground and the infrared beam comes down from the sky. The links light up as the breakup is seen and settle to a steady track. A sensor switched off under **Tracking sensors** reads NO TRACK and its link breaks; the plan, re-run without it, widens its volumes.
 
 6. **Human-in-the-Loop ANSP Authority Gate**
    - Optional operator approval workflow (`Key: A`): altitude bands pause in `READY` status when `Pc` clears target safety limits until an authorized controller clicks **Approve Release** or **Hold +10m**, updating active 3D hazard strata and airline ROI in real time.
@@ -148,6 +149,7 @@ Live feeds come from free public services. The debris comes from our own physics
 - A fragment is hazardous above 15 J and 1 g; an airliner exposes ~400 m² at 235 m/s.
 - A reentry forecast is good to ±20% of its lead time.
 - Sensor accuracy (1σ): telemetry 1.5 km, radar 2.0 km, space IR 2.5 km; trajectory prior 2.5 km.
+- Sensor sites on the map are representative, placed for the picture (the infrared satellite is the geostationary slot nearest in longitude). The fusion uses each sensor's accuracy, not where it is.
 - Costs: $105 per minute of delay, $0.85 per kg of fuel, 3.16 kg CO₂ per kg of fuel.
 
 ---

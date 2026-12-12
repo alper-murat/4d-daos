@@ -58,6 +58,7 @@ import { ascentFrame, ascentPath } from "../utils/ascentFx";
 import { footprintFrame } from "../utils/footprintFx";
 import { dashRing, hazardArea } from "../utils/hazardArea";
 import { windFlowFrame, type WindStreak } from "../utils/windFlow";
+import { SENSOR_INFO, sensorFrame, type SensorFan, type SensorPath, type SensorSite } from "../utils/sensorFx";
 import { fmtMiss, fmtSimTime, nearMissKept, nearMissPlanText } from "../utils/nearMiss";
 import { morphClosures, type DisplaySlice } from "../utils/closureMorph";
 import { slicesByBand } from "../closure";
@@ -76,6 +77,7 @@ import type {
   GlobalPlaneTuple,
   HazardSlice,
   NearMiss,
+  SensorLocks,
   SimulationResponse,
   ViewMode,
   WatchTrack,
@@ -513,6 +515,8 @@ interface MapViewportProps {
   onFocusNearMiss?: (callsign: string) => void;
   /** While the climb to the breakup plays: seconds to the breakup (negative), else null */
   ascentSec?: number | null;
+  /** Which tracking sensors hold the vehicle (Controls); drawn with their links on the map */
+  sensors?: SensorLocks;
 }
 
 /** A near-miss is played from this long before it to this long after (sim minutes) */
@@ -675,6 +679,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   nearMissFocus,
   onFocusNearMiss,
   ascentSec = null,
+  sensors,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -2438,6 +2443,100 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       );
     }
 
+    // 7d. Tracking sensors: the telemetry station and range radar on the ground and the
+    // infrared satellite above, linked to the climbing vehicle and then the debris cloud. One
+    // switched off in Controls reads NO TRACK (utils/sensorFx.ts)
+    if (sensors && !spotlight && !isGlobeMode) {
+      const head = climbing && ascent && ascentSec != null ? ascentFrame(ascent, ascentSec, verticalScale).head : null;
+      const sf = sensorFrame(sim, sensors, currentTimeMin, verticalScale, head);
+      layers.push(
+        new PolygonLayer<SensorFan>({
+          id: "sensor-fans",
+          data: sf.fans,
+          pickable: false,
+          stroked: false,
+          getPolygon: (d) => d.polygon,
+          getFillColor: (d) => d.color,
+          parameters: OVERLAY_PARAMS,
+        }),
+        new PathLayer<SensorPath>({
+          id: "sensor-link-glow",
+          billboard: true,
+          data: sf.glow,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d.path,
+          getColor: (d) => d.color,
+          getWidth: (d) => d.width,
+          capRounded: true,
+          parameters: ADDITIVE_PARAMS,
+        }),
+        new PathLayer<SensorPath>({
+          id: "sensor-links",
+          billboard: true,
+          data: sf.links,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d.path,
+          getColor: (d) => d.color,
+          getWidth: (d) => d.width,
+          capRounded: true,
+          parameters: OVERLAY_PARAMS,
+        }),
+        new ScatterplotLayer<SensorSite>({
+          id: "sensor-sites",
+          data: sf.sites,
+          pickable: true,
+          billboard: true,
+          radiusUnits: "pixels",
+          lineWidthUnits: "pixels",
+          stroked: true,
+          getPosition: (d) => d.position,
+          getRadius: 4.5,
+          getLineWidth: 1.6,
+          getFillColor: (d) => (d.locked ? [45, 212, 191, 235] : [82, 82, 91, 220]),
+          getLineColor: (d) => (d.locked ? [204, 251, 241, 255] : [248, 113, 113, 220]),
+          parameters: OVERLAY_PARAMS,
+          onHover: (info: { x: number; y: number; object?: SensorSite }) => {
+            const d = info.object;
+            if (d) {
+              const s = SENSOR_INFO[d.key];
+              setHoverInfo({
+                x: info.x,
+                y: info.y,
+                title: `${s.name} (representative site)`,
+                lines: [
+                  s.what,
+                  `Position error ${s.sigmaKm.toFixed(1)} km (1 sigma)`,
+                  d.locked ? "Locked: fused into the plan" : "No track: the plan's volumes widen without it",
+                ],
+              });
+            } else {
+              setHoverInfo(null);
+            }
+          },
+        }),
+        new TextLayer<{ position: [number, number, number]; text: string; locked: boolean; left: boolean }>({
+          id: "sensor-labels",
+          data: [...sf.sites.map((d) => ({ position: d.position, text: d.text, locked: d.locked, left: false })), ...sf.labels],
+          pickable: false,
+          getPosition: (d) => d.position,
+          getText: (d) => d.text,
+          getSize: 9.5,
+          getColor: (d) => (d.locked ? [153, 246, 228, 235] : [252, 165, 165, 230]),
+          getTextAnchor: (d) => (d.left ? "end" : "start"),
+          getAlignmentBaseline: "center",
+          getPixelOffset: (d) => (d.left ? [-10, 0] : [10, 0]),
+          fontFamily: "JetBrains Mono, monospace",
+          fontWeight: 600,
+          background: true,
+          getBackgroundColor: [17, 18, 21, 190],
+          backgroundPadding: [4, 2],
+          parameters: OVERLAY_PARAMS,
+        })
+      );
+    }
+
     // 8. Where pieces land, a splash on the water (fragment_events; utils/fragmentFx.ts).
     // The falling fragments themselves (9a) are coloured by heat: white-hot while high and
     // fast, cooling through orange to grey debris as drag slows them
@@ -3734,6 +3833,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     nearMissFocus,
     onFocusNearMiss,
     ascentSec,
+    sensors,
   ]);
 
   return (

@@ -1253,6 +1253,7 @@ export const App: React.FC = () => {
         nearMisses={spotlight ? null : nearMisses}
         nearMissFocus={nearMissFocus}
         ascentSec={ascentSec}
+        sensors={sensors}
         onFocusNearMiss={handleShowNearMiss}
         onSelectConjunction={handleSelectConjunction}
         insetLeft={leftOpen ? 282 : 0}
@@ -1651,6 +1652,15 @@ export const App: React.FC = () => {
               >
                 <span className="legend-line" style={{ background: "#7dd3fc" }} />
                 Winds by height
+              </span>
+            )}
+            {!spotlight && !isGlobeMode && sim && (
+              <span
+                className="legend-item"
+                title="The three tracking sensors, linked to the climbing vehicle and then the debris cloud: the telemetry downlink (dashes), the range radar (its beam fanned on the ground) and the infrared satellite in geostationary orbit (the beam from above). Switch one off under Tracking sensors: it reads NO TRACK and the plan, re-run without it, widens its volumes. The sites are representative; the fusion uses each sensor's accuracy, not where it is."
+              >
+                <span className="legend-dot" style={{ background: "#2dd4bf" }} />
+                Tracking sensors
               </span>
             )}
             {sim?.debris_footprint && sim.debris_footprint.impacts.length > 0 && (

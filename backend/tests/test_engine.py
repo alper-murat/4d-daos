@@ -1091,3 +1091,29 @@ def test_starship_flight7_replay_starts_from_the_telemetry_and_lands_on_the_caic
     assert plans["dynamic"]["flights_over_target"] == 0
     assert plans["dynamic"]["flights_within_separation"] == 0
     assert check["contained_pct"] >= 99.0
+
+
+def test_launch_breakups_release_the_six_engines_whole_and_they_fly_furthest() -> None:
+    """The NASA model's fragments plus a Starship-class upper stage's six Raptor engines,
+    whole: dense (~430 kg/m2), so they come down first and furthest along the track."""
+    import math
+
+    from app.physics import ENGINE_MASS_KG, LAUNCH_ENGINES
+
+    scen = SCENARIOS["caribbean_breakup"]
+    phys = run_monte_carlo_dispersion(scen, scen.cached_wind, breakup_alt_km=68.0)
+    first, last = phys.frames[0], phys.frames[-1]
+    n = first.mass_kg.size
+    engines = np.arange(n - LAUNCH_ENGINES, n)
+    assert np.all(first.mass_kg[engines] == ENGINE_MASS_KG)
+    assert np.all(first.mass_kg[: n - LAUNCH_ENGINES] < ENGINE_MASS_KG)
+    # All six are down within a few minutes
+    down_by = next(f for f in phys.frames if np.all(f.alt_m[engines] <= 0.0))
+    assert down_by.time_min <= 6
+    # ...further along the track than 99% of the fragments that land within the hour
+    hdg = math.radians(scen.summary.heading_deg)
+    along = last.x_km * math.sin(hdg) + last.y_km * math.cos(hdg)
+    landed = last.alt_m <= 0.0
+    landed[engines] = False
+    eng_along = down_by.x_km[engines] * math.sin(hdg) + down_by.y_km[engines] * math.cos(hdg)
+    assert eng_along.min() > np.percentile(along[landed], 99)

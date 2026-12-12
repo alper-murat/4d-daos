@@ -5,7 +5,8 @@
 //
 // The outline is a convex polygon, as real hazard areas are: the 1% of touchdowns furthest
 // from the middle (by Mahalanobis distance, so a long thin footprint keeps its length) are
-// left out, and the convex hull of the rest is widened by a margin with rounded corners.
+// left out, unless they are heavy (over 1 kg: a launch's engines land furthest of all), and
+// the convex hull of the rest is widened by a margin with rounded corners.
 
 import type { DebrisFootprint } from "../types";
 
@@ -77,7 +78,8 @@ export function hazardArea(fp: DebrisFootprint | null | undefined): HazardArea |
   const kx = 111.2 * Math.cos((lat0 * Math.PI) / 180);
   const xy = pts.map((p) => [(p[0] - lon0) * kx, (p[1] - lat0) * 111.2] as [number, number]);
 
-  // Leave out the 1% furthest from the middle, measured against the footprint's own spread
+  // Leave out the 1% furthest from the middle, measured against the footprint's own spread,
+  // but never a heavy piece (mass class 0)
   let sxx = 0;
   let syy = 0;
   let sxy = 0;
@@ -92,7 +94,7 @@ export function hazardArea(fp: DebrisFootprint | null | undefined): HazardArea |
   const det = Math.max(1e-6, sxx * syy - sxy * sxy);
   const d2 = xy.map(([x, y]) => (syy * x * x - 2 * sxy * x * y + sxx * y * y) / det);
   const cut = [...d2].sort((a, b) => a - b)[Math.min(n - 1, Math.ceil(COVER * n) - 1)];
-  const kept = xy.filter((_, i) => d2[i] <= cut);
+  const kept = xy.filter((_, i) => d2[i] <= cut || pts[i][3] === 0);
 
   // Hull of the rest, widened by a margin with rounded corners (hull of circles round it)
   const hull = convexHull(kept);

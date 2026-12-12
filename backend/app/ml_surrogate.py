@@ -22,10 +22,9 @@ from .physics import (
     FRAGMENT_DRAG_COEFF,
     GRAVITY_MS2,
     LAUNCH_DV_MAX_MS,
-    LAUNCH_LC_MAX_M,
-    LAUNCH_LC_MIN_M,
     atmospheric_density,
     build_footprint,
+    launch_fragments,
     local_km_to_lonlat,
     run_monte_carlo_dispersion,
     size_class,
@@ -187,10 +186,9 @@ def _fast_particle_preview(
     wind_v = base_u * sin_r + base_v * cos_r
 
     # The same fragments as the Monte Carlo: the NASA breakup model for a rocket-body explosion
-    lc = sbm.sample_lengths(rng, n_particles, LAUNCH_LC_MIN_M, LAUNCH_LC_MAX_M, sbm.EXPLOSION_COUNT_EXP)
-    chi = sbm.log10_area_to_mass(lc, "rocket_body", rng)
+    chi, mass = launch_fragments(rng, n_particles)
     area_to_mass = 10.0**chi
-    mass_class = size_class(sbm.area_m2(lc) / area_to_mass)
+    mass_class = size_class(mass)
     beta = 1.0 / (FRAGMENT_DRAG_COEFF * area_to_mass)
     kick = sbm.kick_ms(chi, "explosion", rng, LAUNCH_DV_MAX_MS) * (0.85 + 0.25 * uncertainty_scale) / 1.1
     kick_dir = rng.standard_normal((3, n_particles))

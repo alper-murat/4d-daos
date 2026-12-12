@@ -21,7 +21,6 @@ import {
 } from "../utils/spaceOrbits";
 import {
   inEarthShadow,
-  NIGHT_BAND_OPACITY,
   nightCapsGeoJSON,
   splitPathBySunlight,
   sunDirection,
@@ -362,7 +361,8 @@ function applyNightSide(
           id: NIGHT_LAYER,
           type: "fill",
           source: NIGHT_SOURCE,
-          paint: { "fill-color": "#01030c", "fill-opacity": NIGHT_BAND_OPACITY, "fill-antialias": false },
+          // Each cap carries its own opacity: stacked, they make a smooth gradient (utils/sun.ts)
+          paint: { "fill-color": "#01030c", "fill-opacity": ["get", "a"], "fill-antialias": false },
         },
         beforeId
       );

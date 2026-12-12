@@ -78,13 +78,19 @@ export function splitPathBySunlight(
 }
 
 /**
- * The ground where the sun is below the horizon: sunset (zenith 90.833, with refraction and
- * the sun's radius), then civil, nautical and astronomical twilight (96, 102, 108). Each is a
- * cap around the antisolar point; drawn on top of each other they darken towards full night.
+ * Darkness of the ground against the sun's zenith angle: it starts with a low sun (86 degrees),
+ * passes sunset (90.8) and civil and nautical twilight, and is full night once the sun is
+ * 18 degrees down (astronomical twilight ends at 108). A smoothstep, so there is no visible edge.
  */
-export const NIGHT_ZENITHS_DEG = [90.833, 96, 102, 108];
-/** Opacity of each band: four on top of each other darken full night by 1 - 0.81^4 = 57% */
-export const NIGHT_BAND_OPACITY = 0.19;
+export const NIGHT_START_DEG = 86;
+export const NIGHT_FULL_DEG = 108;
+export const NIGHT_MAX_DARKNESS = 0.6;
+const NIGHT_STEP_DEG = 0.5;
+
+export function nightDarkness(zenithDeg: number): number {
+  const t = Math.max(0, Math.min(1, (zenithDeg - NIGHT_START_DEG) / (NIGHT_FULL_DEG - NIGHT_START_DEG)));
+  return NIGHT_MAX_DARKNESS * t * t * (3 - 2 * t);
+}
 
 function capRing(centerLat: number, centerLon: number, radiusDeg: number): [number, number][] {
   const cosR = Math.cos(radiusDeg * DEG);
@@ -103,7 +109,7 @@ function capRing(centerLat: number, centerLon: number, radiusDeg: number): [numb
     for (let lon = -180; lon <= 180; lon += 2) {
       let inLat = pole;
       let outLat = -pole;
-      for (let i = 0; i < 28; i++) {
+      for (let i = 0; i < 22; i++) {
         const mid = (inLat + outLat) / 2;
         if (inside(mid, lon)) inLat = mid;
         else outLat = mid;
@@ -136,16 +142,26 @@ function capRing(centerLat: number, centerLon: number, radiusDeg: number): [numb
   return ring;
 }
 
+/**
+ * The night side as caps around the antisolar point, one every half degree of the sun's zenith
+ * angle, drawn on top of each other. Each cap's opacity "a" is set so that where k caps overlap,
+ * the ground is darkened by exactly nightDarkness() of the k-th cap's zenith: steps of 2% at most.
+ */
 export function nightCapsGeoJSON(utcMs: number): GeoJSON.FeatureCollection<GeoJSON.Polygon> {
   const s = subsolarPoint(utcMs);
   const antiLat = -s.lat;
   const antiLon = wrap180(s.lon + 180);
-  return {
-    type: "FeatureCollection",
-    features: NIGHT_ZENITHS_DEG.map((z) => ({
+  const features: GeoJSON.Feature<GeoJSON.Polygon>[] = [];
+  let prevDark = 0;
+  for (let z = NIGHT_START_DEG + NIGHT_STEP_DEG; z <= NIGHT_FULL_DEG + 1e-9; z += NIGHT_STEP_DEG) {
+    const dark = nightDarkness(z);
+    const a = 1 - (1 - dark) / (1 - prevDark);
+    prevDark = dark;
+    features.push({
       type: "Feature",
-      properties: { zenith: z },
+      properties: { zenith: z, a },
       geometry: { type: "Polygon", coordinates: [capRing(antiLat, antiLon, 180 - z)] },
-    })),
-  };
+    });
+  }
+  return { type: "FeatureCollection", features };
 }

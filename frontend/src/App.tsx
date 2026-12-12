@@ -1436,7 +1436,7 @@ export const App: React.FC = () => {
           {isGlobeMode && (
             <span
               className="legend-item nowrap"
-              title={`Night side of the globe at its clock: sunset, then civil, nautical and astronomical twilight. ${
+              title={`Night side of the globe at its clock. It darkens gradually from a low sun through sunset and twilight to full night, when the sun is 18 degrees below the horizon. ${
                 opensUtc ? "T+0 is the object's nominal reentry time." : "T+0 is when the app was opened."
               }`}
             >

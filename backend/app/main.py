@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .airspace import (
     STATIC_BUFFER_KM,
     build_4d_hazard_slices,
+    margin_regime,
     mc_margins,
     track_segment_closures,
     compute_band_reopen_schedule,
@@ -379,7 +380,9 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
                 ]
         else:
             # Margins calibrated against independent runs (scripts/calibrate_mc_margin.py)
-            margin_by_band, mc_coverage_pct = mc_margins(scenario.summary.event_type)
+            margin_by_band, mc_coverage_pct = mc_margins(
+                margin_regime(scenario.summary), scenario.summary.scenario_id
+            )
             slices, static_poly, static_area_km2 = build_4d_hazard_slices(
                 phys,
                 uncertainty_scale=u_eff,

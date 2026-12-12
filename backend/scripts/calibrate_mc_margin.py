@@ -11,14 +11,21 @@ surrogate is calibrated against), divided by the uncertainty scale. A slot activ
 not in A scores infinity. Split conformal over half the pairs gives the margin per band;
 the other half measures coverage.
 
-Launch breakups only. For a reentry the same calibration gives ~750 km per band: window-
+Launch breakups near 2 km/s. A suborbital breakup (airspace.margin_regime: an upper stage
+near the end of its burn, ~6 km/s) keeps these margins, and its coverage is measured instead,
+per replay, on REPLAY_PAIRS pairs at the replay's default settings: the share of a fresh run's
+slots the plan's volumes contain, and the share of its debris positions inside them. Its
+surviving fragments are sparse enough that a fresh run has slots holding a stray fragment or
+two where the plan's run has none, so the share stays short of 95% at any margin.
+
+For a reentry the same calibration gives ~750 km per band: window-
 spread debris in controlled airspace is too sparse for per-slot volumes to be reproducible
 (the 95th-percentile edge shift is still ~340 km at 9,600 fragments), so reentries close
 stretches of the static footprint by band and time instead
 (airspace.track_segment_closures). Set
 CALIBRATE_REENTRY = True to reproduce that number.
 
-Run: backend/.venv/bin/python backend/scripts/calibrate_mc_margin.py  (~1 min)
+Run: backend/.venv/bin/python backend/scripts/calibrate_mc_margin.py  (~3 min)
 """
 from __future__ import annotations
 
@@ -36,7 +43,7 @@ import numpy as np
 import shapely
 from shapely.geometry import MultiPoint
 
-from app.airspace import BASE_MARGIN_KM, FL_BANDS, MC_MARGIN_PATH, swept_slot_points
+from app.airspace import BASE_MARGIN_KM, FL_BANDS, MC_MARGIN_PATH, margin_regime, swept_slot_points
 from app.physics import run_monte_carlo_dispersion
 from app.scenarios import SCENARIOS, ScenarioDefinition, reentry_half_width_min
 
@@ -45,6 +52,7 @@ CALIBRATE_REENTRY = False
 PAIRS = {"launch_anomaly": 120, **({"reentry": 60} if CALIBRATE_REENTRY else {})}
 LAUNCH_SCENARIOS = ["caribbean_breakup", "cape_canaveral_abort"]
 FRAGMENTS = 2400
+REPLAY_PAIRS = 40
 
 
 def _scores(run_a, run_b, u_scale: float) -> list[tuple[int, float]]:
@@ -65,6 +73,62 @@ def _scores(run_a, run_b, u_scale: float) -> list[tuple[int, float]]:
             verts = np.asarray(hull_b.coords)
         d_out = float(shapely.distance(hull_a, shapely.points(verts)).max())
         out.append((key[1], (BASE_MARGIN_KM * u_scale + d_out) / u_scale))
+    return out
+
+
+def _positions_inside(run_a, run_b, q_by_band: list[float]) -> tuple[int, int]:
+    """(debris positions of run B inside run A's volumes, all of B's positions in a slot)."""
+    a = swept_slot_points(run_a)
+    inside = total = 0
+    for key, slot_b in swept_slot_points(run_b).items():
+        total += len(slot_b.points_km)
+        slot_a = a.get(key)
+        if slot_a is None:
+            continue
+        vol = MultiPoint(slot_a.points_km).convex_hull.buffer(q_by_band[key[1]])
+        inside += int(np.count_nonzero(shapely.contains_xy(vol, slot_b.points_km[:, 0], slot_b.points_km[:, 1])))
+    return inside, total
+
+
+def _measure_replays(q_by_band: list[float]) -> dict[str, dict]:
+    """Coverage of the launch margins on each suborbital replay, run as the app runs it."""
+    rng = np.random.default_rng(11)
+    out: dict[str, dict] = {}
+    for sid, scenario in SCENARIOS.items():
+        if margin_regime(scenario.summary) != "launch_suborbital":
+            continue
+        t0 = time.perf_counter()
+        scores: list[tuple[int, float]] = []
+        inside = total = 0
+        for _ in range(REPLAY_PAIRS):
+            runs = [
+                run_monte_carlo_dispersion(
+                    scenario=scenario,
+                    wind_profile=scenario.cached_wind,
+                    breakup_alt_km=scenario.summary.default_breakup_alt_km,
+                    num_fragments=FRAGMENTS,
+                    seed_override=int(rng.integers(1, 2**30)),
+                )
+                for _ in range(2)
+            ]
+            scores += _scores(runs[0], runs[1], 1.0) + _scores(runs[1], runs[0], 1.0)
+            for a, b in ((0, 1), (1, 0)):
+                i, n = _positions_inside(runs[a], runs[b], q_by_band)
+                inside, total = inside + i, total + n
+        missing = 100.0 * float(np.mean([not math.isfinite(sc) for _, sc in scores]))
+        covered = 100.0 * float(np.mean([sc <= q_by_band[band] for band, sc in scores]))
+        out[sid] = {
+            "slot_coverage_pct": round(covered, 1),
+            "slots_without_volume_pct": round(missing, 1),
+            "debris_inside_pct": round(100.0 * inside / max(1, total), 1),
+            "n_slices": len(scores),
+            "pairs": REPLAY_PAIRS,
+        }
+        print(
+            f"{sid}: launch margins cover {covered:.1f}% of slots ({missing:.1f}% have no volume in "
+            f"the other run) and {out[sid]['debris_inside_pct']}% of debris positions | "
+            f"{len(scores)} slices | {time.perf_counter() - t0:.0f} s"
+        )
     return out
 
 
@@ -142,8 +206,12 @@ def main() -> None:
             f"{time.perf_counter() - t0:.0f} s"
         )
 
+    replays = _measure_replays(result["launch_anomaly"]["q_by_band"])
     MC_MARGIN_PATH.write_text(
-        json.dumps({"target_pct": round(100 * TARGET, 1), "fragments": FRAGMENTS, **result}, indent=2)
+        json.dumps(
+            {"target_pct": round(100 * TARGET, 1), "fragments": FRAGMENTS, **result, "suborbital_replays": replays},
+            indent=2,
+        )
         + "\n"
     )
     print(f"Saved -> {MC_MARGIN_PATH}")

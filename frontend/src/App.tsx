@@ -85,6 +85,8 @@ const DEFAULT_BREAKUP_ALT_KM: Record<string, number> = {
   caribbean_breakup: 68.0,
   // Flight 7's telemetry coasted to its flight termination (backend scenarios.py)
   starship_flight7: 76.8,
+  // Flight 8's: past the top of its climb, 131 km
+  starship_flight8: 131.1,
   cape_canaveral_abort: 62.0,
   iberian_reentry: 78.0,
   tracked_reentry: 78.0,

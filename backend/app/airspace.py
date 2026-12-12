@@ -53,9 +53,30 @@ def _mc_margin_table() -> dict:
         return {}
 
 
-def mc_margins(event_type: str) -> tuple[list[float], float | None]:
+# A launch breakup this fast (Starship's upper stage near the end of its burn, ~6 km/s) heats
+# like a reentry and scatters its debris hundreds of km downrange. Its few surviving fragments
+# are too sparse for the launch margins' coverage to apply: some 2-minute slots of a fresh run
+# hold a stray fragment or two where the plan's run has none, and no margin covers a volume
+# that isn't there. So it keeps the launch margins and reports coverage measured on its own.
+SUBORBITAL_SPEED_MS = 3000.0
+
+
+def margin_regime(summary) -> str:
+    """Which calibration a scenario's plan uses: launch_anomaly, launch_suborbital or reentry."""
+    if summary.event_type != "launch_anomaly":
+        return summary.event_type
+    return "launch_suborbital" if summary.initial_speed_ms >= SUBORBITAL_SPEED_MS else "launch_anomaly"
+
+
+def mc_margins(event_type: str, scenario_id: str | None = None) -> tuple[list[float], float | None]:
     """(margin per band in km at 1.0x uncertainty, held-out coverage %) for the Monte Carlo
-    engine. Falls back to BASE_MARGIN_KM, uncalibrated, if the calibration file is missing."""
+    engine, by margin_regime(). A suborbital breakup gets the launch margins and the share of
+    slots they covered on independent runs of that scenario (None if it wasn't measured).
+    Falls back to BASE_MARGIN_KM, uncalibrated, if the calibration file is missing."""
+    if event_type == "launch_suborbital":
+        margins, _ = mc_margins("launch_anomaly")
+        measured = _mc_margin_table().get("suborbital_replays", {}).get(scenario_id or "")
+        return margins, (float(measured["slot_coverage_pct"]) if measured else None)
     entry = _mc_margin_table().get(event_type)
     if not entry:
         return [BASE_MARGIN_KM] * len(FL_BANDS), None

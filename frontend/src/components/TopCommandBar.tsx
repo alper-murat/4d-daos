@@ -52,6 +52,7 @@ interface TopCommandBarProps {
 const SCENARIO_TABS: [ScenarioId, string, string][] = [
   ["caribbean_breakup", "Caribbean", "Launch anomaly: booster breakup over the Caribbean"],
   ["starship_flight7", "Flight 7", "Replay: Starship Flight 7 (16 Jan 2025) from its public telemetry, in that hour's winds"],
+  ["starship_flight8", "Flight 8", "Replay: Starship Flight 8 (6 Mar 2025), broken up at 131 km over the Florida Straits, from its public telemetry"],
   ["iberian_reentry", "Iberia", "Uncontrolled reentry: decaying upper stage over Spain"],
   ["cape_canaveral_abort", "Cape", "Launch anomaly: ascent abort off Cape Canaveral"],
 ];

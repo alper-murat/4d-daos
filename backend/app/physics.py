@@ -54,16 +54,22 @@ BURN_DEMISE_HEAT_SHARE = 0.85
 BURN_PATH_EVERY_S = 6.0
 
 # US 1976 Standard Atmosphere reference breakpoints (altitude_m, density_kg_m3)
+# Above 100 km, US 1976 table values to 200 km, for a breakup near the top of a suborbital
+# climb (Starship's upper stage peaks near 150 km)
 _ATMO_ALT_M = np.array(
-    [0.0, 5000.0, 11000.0, 20000.0, 32000.0, 47000.0, 51000.0, 71000.0, 85000.0, 100000.0],
+    [0.0, 5000.0, 11000.0, 20000.0, 32000.0, 47000.0, 51000.0, 71000.0, 85000.0, 100000.0,
+     110000.0, 120000.0, 130000.0, 140000.0, 150000.0, 160000.0, 180000.0, 200000.0],
     dtype=np.float64,
 )
 _ATMO_LOG_RHO = np.log(
     np.array(
-        [1.225, 0.7364, 0.3639, 0.0889, 0.0135, 0.00143, 0.00086, 0.000064, 0.0000082, 5.6e-7],
+        [1.225, 0.7364, 0.3639, 0.0889, 0.0135, 0.00143, 0.00086, 0.000064, 0.0000082, 5.6e-7,
+         9.708e-8, 2.222e-8, 8.152e-9, 3.831e-9, 2.076e-9, 1.233e-9, 5.194e-10, 2.541e-10],
         dtype=np.float64,
     )
 )
+# Highest breakup the dispersion starts from (and the atmosphere table's top is above it)
+MAX_BREAKUP_ALT_M = 160000.0
 
 
 @dataclass
@@ -105,7 +111,7 @@ class PhysicsRunResult:
 
 def atmospheric_density(alt_m: np.ndarray) -> np.ndarray:
     """Piecewise exponential atmospheric density rho(z) in kg/m^3."""
-    clamped = np.clip(alt_m, 0.0, 100000.0)
+    clamped = np.clip(alt_m, 0.0, _ATMO_ALT_M[-1])
     log_rho = np.interp(clamped, _ATMO_ALT_M, _ATMO_LOG_RHO)
     return np.exp(log_rho)
 
@@ -372,7 +378,7 @@ def run_monte_carlo_dispersion(
     z = np.clip(
         alt0_km * 1000.0 + rng.normal(0.0, 900.0 * uncertainty_scale, size=num_fragments),
         15000.0,
-        110000.0,
+        MAX_BREAKUP_ALT_M,
     )
 
     if launch_sbm:

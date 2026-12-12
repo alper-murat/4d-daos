@@ -24,6 +24,8 @@ const SITES: Partial<Record<ScenarioId, Record<"operator_telemetry" | "primary_r
   caribbean_breakup: { operator_telemetry: [-75.76, 23.53], primary_radar: [-73.64, 20.98] },
   // The same sites: the Flight 7 replay breaks up some 50 km from the Caribbean scenario
   starship_flight7: { operator_telemetry: [-75.76, 23.53], primary_radar: [-73.64, 20.98] },
+  // Up-track at the Dry Tortugas; Key West, across the Straits from the breakup
+  starship_flight8: { operator_telemetry: [-82.87, 24.63], primary_radar: [-81.78, 24.56] },
   // North in Navarre; south-east in La Mancha (both in view beside the Controls panel)
   iberian_reentry: { operator_telemetry: [-1.65, 42.8], primary_radar: [-1.86, 38.95] },
   // Up the coast from the Cape; across the water on Grand Bahama

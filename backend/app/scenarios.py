@@ -500,6 +500,40 @@ SCENARIOS: dict[str, ScenarioDefinition] = {
         flights=_build_flights_from_specs(_CARIBBEAN_FLIGHT_SPECS),
         survival_by_class=(0.9, 0.5, 0.15, 0.0),
     ),
+    # A replay of Starship Flight 8 (6 March 2025). Four of the ship's six engines shut down
+    # from T+8:04; the webcast telemetry tops out at 146 km and last reads 133 km and
+    # 20,378 km/h at T+9:30, when contact was lost; the flight termination system fired at
+    # T+9:35. From the 146 km apogee to 133 km the ship fell 13 km under this model's gravity
+    # (with the curvature term), so it was descending at 357 m/s; coasting the 5 s to the
+    # termination gives the breakup: 131.1 km, 5,649 m/s, descending at 3.9 deg. The track is
+    # Flight 7's, the great circle from Starbase through the Turks and Caicos. Where along it
+    # the ship broke up is not public: it is set so that the debris comes down nearest Ragged
+    # Island, where it was recovered. That puts the breakup over the Florida Straits.
+    "starship_flight8": ScenarioDefinition(
+        summary=ScenarioSummary(
+            scenario_id="starship_flight8",
+            name="Starship Flight 8 · Replay",
+            subtitle="6 Mar 2025, 23:40 UTC: Starship's upper stage breaks up at 131 km over the Florida Straits, from its public telemetry, in that hour's winds",
+            fir_codes="KZMA (Miami) / MUFH (Havana) / MYNN (Nassau)",
+            breakup_lat=23.988,
+            breakup_lon=-82.174,
+            default_breakup_alt_km=131.1,
+            heading_deg=101.5,
+            initial_speed_ms=5649.0,
+            initial_vz_ms=-382.0,
+            launch_site=LaunchSite(name="Starbase", lat=25.997, lon=-97.157),
+            map_view=MapViewConfig(
+                latitude=22.9,
+                longitude=-77.4,
+                zoom=5.3,
+                pitch=48.0,
+                bearing=10.0,
+            ),
+        ),
+        **_archived_wind("starship_flight8"),
+        flights=_build_flights_from_specs(_CARIBBEAN_FLIGHT_SPECS),
+        survival_by_class=(0.9, 0.5, 0.15, 0.0),
+    ),
     "iberian_reentry": ScenarioDefinition(
         summary=ScenarioSummary(
             scenario_id="iberian_reentry",

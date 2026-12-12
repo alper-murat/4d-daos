@@ -55,6 +55,7 @@ import {
 } from "../utils/meteorGraphics";
 import { debrisColor, fragmentEventsFrame, type FxSegment } from "../utils/fragmentFx";
 import { fmtMiss, fmtSimTime, nearMissKept, nearMissPlanText } from "../utils/nearMiss";
+import { morphClosures, type DisplaySlice } from "../utils/closureMorph";
 import { slicesByBand } from "../closure";
 import type { CloudPoint } from "../breakup";
 import { PRIMARY_COLOR, SECONDARY_COLOR, STATUS_COLOR, fmtOdds } from "./ConjunctionsTab";
@@ -1390,19 +1391,35 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     // 2. 4D-DAOS Stratified Volumetric Shells, Dual Conformal Envelopes & 8-Octant Ribs
     if (viewMode === "daos" || viewMode === "compare") {
       // A band can close several stretches at once, so keep every piece
-      const byBand = slicesByBand(sim.hazard_slices.filter((sl) => sl.time_min === frameTimeDiscrete));
-      for (const heldId of heldBandIds) {
-        if (byBand.has(heldId)) continue;
-        // Held past its reopening: keep showing the band's last closed pieces
-        const earlier = sim.hazard_slices.filter(
-          (sl) => sl.band_id === heldId && sl.time_min <= frameTimeDiscrete && sl.polygon_lonlat.length >= 3
-        );
-        if (earlier.length > 0) {
-          const lastMin = earlier[earlier.length - 1].time_min;
-          byBand.set(heldId, earlier.filter((sl) => sl.time_min === lastMin));
+      const bandsAt = (slot: number) => {
+        const byBand = slicesByBand(sim.hazard_slices.filter((sl) => sl.time_min === slot));
+        for (const heldId of heldBandIds) {
+          if (byBand.has(heldId)) continue;
+          // Held past its reopening: keep showing the band's last closed pieces
+          const earlier = sim.hazard_slices.filter(
+            (sl) => sl.band_id === heldId && sl.time_min <= slot && sl.polygon_lonlat.length >= 3
+          );
+          if (earlier.length > 0) {
+            const lastMin = earlier[earlier.length - 1].time_min;
+            byBand.set(heldId, earlier.filter((sl) => sl.time_min === lastMin));
+          }
         }
-      }
-      const activeSlices = Array.from(byBand.values()).flat();
+        return byBand;
+      };
+      // Each slot's volumes ease in from the last slot's; bands that reopen fade out
+      // (utils/closureMorph.ts)
+      const { slices: activeSlices, reopened } = morphClosures(
+        bandsAt(frameTimeDiscrete),
+        frameTimeDiscrete >= 2 ? bandsAt(frameTimeDiscrete - 2) : new Map(),
+        currentTimeMin - frameTimeDiscrete
+      );
+      const RELEASE_GREEN: [number, number, number] = [52, 211, 153];
+      const tint = (c: [number, number, number, number], d: DisplaySlice): [number, number, number, number] => [
+        c[0] + (RELEASE_GREEN[0] - c[0]) * d.release,
+        c[1] + (RELEASE_GREEN[1] - c[1]) * d.release,
+        c[2] + (RELEASE_GREEN[2] - c[2]) * d.release,
+        c[3] * d.fade,
+      ];
 
       const contourRings: {
         path: [number, number, number][];
@@ -1413,7 +1430,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         path: [number, number, number][];
         color: [number, number, number, number];
       }[] = [];
-      const groundRingPaths: [number, number, number][][] = [];
+      const groundRingPaths: { path: [number, number, number][]; color: [number, number, number, number] }[] = [];
 
       for (const sl of activeSlices) {
         const style = getSliceVisualStyle(sl);
@@ -1423,20 +1440,20 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
         contourRings.push({
           path: closeRing3D(outerPoly, highZ),
-          color: style.ceilingLine,
+          color: tint(style.ceilingLine, sl),
           width: 2.6,
         });
         contourRings.push({
           path: closeRing3D(outerPoly, lowZ),
-          color: style.floorLine,
+          color: tint(style.floorLine, sl),
           width: 1.5,
         });
         contourRings.push({
           path: closeRing3D(corePoly, highZ),
-          color: style.coreLine,
+          color: tint(style.coreLine, sl),
           width: 1.6,
         });
-        groundRingPaths.push(closeRing3D(outerPoly, 120));
+        groundRingPaths.push({ path: closeRing3D(outerPoly, 120), color: tint([244, 63, 94, 145], sl) });
 
         const n = outerPoly.length;
         for (const frac of [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]) {
@@ -1447,14 +1464,14 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               [lon, lat, lowZ],
               [lon, lat, highZ],
             ],
-            color: style.pillarLine,
+            color: tint(style.pillarLine, sl),
           });
         }
       }
 
       if (activeSlices.length > 0) {
         layers.push(
-          new PolygonLayer<HazardSlice>({
+          new PolygonLayer<DisplaySlice>({
             id: "daos-ground-footprint",
             data: activeSlices,
             extruded: false,
@@ -1465,18 +1482,18 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               sl.polygon_lonlat.map(
                 ([lon, lat]) => [lon, lat, 120]
               ),
-            getFillColor: [244, 63, 94, 24],
+            getFillColor: (sl) => tint([244, 63, 94, 24], sl),
           }),
-          new PathLayer<[number, number, number][]>({
+          new PathLayer<{ path: [number, number, number][]; color: [number, number, number, number] }>({
             id: "daos-ground-footprint-rings",
             data: groundRingPaths,
             pickable: false,
             widthUnits: "pixels",
-            getPath: (d) => d,
-            getColor: [244, 63, 94, 145],
+            getPath: (d) => d.path,
+            getColor: (d) => d.color,
             getWidth: 1.6,
           }),
-          new PolygonLayer<HazardSlice>({
+          new PolygonLayer<DisplaySlice>({
             id: "daos-4d-slices",
             data: activeSlices,
             extruded: true,
@@ -1491,7 +1508,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               );
             },
             getElevation: (sl) => getStratifiedBandZ(sl, verticalScale).elevZ,
-            getFillColor: (sl) => getSliceVisualStyle(sl).outerFill,
+            getFillColor: (sl) => tint(getSliceVisualStyle(sl).outerFill, sl),
             onHover: (info) => {
               if (info.object) {
                 const sl = info.object;
@@ -1511,7 +1528,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               }
             },
           }),
-          new PolygonLayer<HazardSlice>({
+          new PolygonLayer<DisplaySlice>({
             id: "daos-4d-inner-cores",
             data: activeSlices,
             extruded: true,
@@ -1526,7 +1543,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               );
             },
             getElevation: (sl) => getStratifiedBandZ(sl, verticalScale).elevZ,
-            getFillColor: (sl) => getSliceVisualStyle(sl).innerFill,
+            getFillColor: (sl) => tint(getSliceVisualStyle(sl).innerFill, sl),
           }),
           new PathLayer<{
             path: [number, number, number][];
@@ -1552,6 +1569,29 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             getPath: (d) => d.path,
             getColor: (d) => d.color,
             getWidth: 1.3,
+          })
+        );
+      }
+      if (reopened.length > 0) {
+        layers.push(
+          new TextLayer<(typeof reopened)[number]>({
+            id: "daos-reopened-labels",
+            data: reopened,
+            pickable: false,
+            getPosition: (d) => [d.lon, d.lat, d.upperM * verticalScale],
+            getText: (d) => d.text,
+            getSize: 11,
+            getColor: (d) => [167, 243, 208, 255 * d.alpha],
+            getTextAnchor: "middle",
+            getAlignmentBaseline: "bottom",
+            getPixelOffset: [0, -8],
+            fontFamily: "Inter, system-ui, sans-serif",
+            background: true,
+            getBackgroundColor: (d) => [17, 18, 21, 215 * d.alpha],
+            getBorderColor: (d) => [52, 211, 153, 170 * d.alpha],
+            getBorderWidth: 1,
+            backgroundPadding: [5, 3],
+            parameters: OVERLAY_PARAMS,
           })
         );
       }

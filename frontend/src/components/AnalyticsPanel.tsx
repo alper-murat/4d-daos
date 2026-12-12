@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { ChevronRight, FileText, PanelRightClose, Video, X } from "lucide-react";
 import type { BandReopenInfo, FlightPathResult, PlanSafety, SafetyCheck, SimulationResponse } from "../types";
 import { closedSeries, SLOT_MIN } from "../closure";
+import { fmtMiss, fmtSimTime, nearMissKept } from "../utils/nearMiss";
 
 export interface SafetyState {
   check: SafetyCheck | null;
@@ -23,6 +24,8 @@ interface AnalyticsPanelProps {
   forceShowCheck?: boolean;
   onOpenNotam: () => void;
   onCollapse: () => void;
+  /** Play the moment a filed route would have met debris, on the map */
+  onShowNearMiss?: (callsign: string) => void;
 }
 
 type FlightFilter = "all" | "saved" | "rerouted" | "blocked";
@@ -116,6 +119,51 @@ const SafetyCheckTable: React.FC<{ check: SafetyCheck; riskLabel: string }> = ({
         (target {check.containment_target_pct}%). New run: {check.check_fragments.toLocaleString()} fragments, new
         seed, sampled every {check.sample_interval_s} s.
       </p>
+    </div>
+  );
+};
+
+const NEAR_MISS_ROWS = 3;
+
+/** Filed routes that debris of the independent run came within separation of */
+const NearMissList: React.FC<{ check: SafetyCheck; onShow: (callsign: string) => void }> = ({ check, onShow }) => {
+  const [all, setAll] = useState(false);
+  const list = check.near_misses ?? [];
+  if (list.length === 0) return null;
+  const rows = all ? list : list.slice(0, NEAR_MISS_ROWS);
+  return (
+    <div className="near-miss-list">
+      <div
+        className="near-miss-head"
+        title="On the independent run, a hazardous fragment came within 5 NM across and 1,000 ft vertically of these flights' filed routes. Click one to play it on the map."
+      >
+        Near-misses on filed routes
+      </div>
+      {rows.map((nm) => {
+        const kept = nearMissKept(nm);
+        return (
+          <button key={nm.callsign} className="near-miss-row" onClick={() => onShow(nm.callsign)}>
+            <span className="mono strong">{nm.callsign}</span>
+            <span className="mono">
+              {fmtMiss(nm.miss_km)} · {fmtSimTime(nm.time_min)}
+            </span>
+            <span className={kept ? "text-bad" : "near-miss-ok"}>
+              {kept
+                ? "still flies it"
+                : nm.plan_status === "HELD"
+                ? "held"
+                : nm.plan_status === "REROUTED"
+                ? "rerouted"
+                : "clear"}
+            </span>
+          </button>
+        );
+      })}
+      {list.length > NEAR_MISS_ROWS && (
+        <button className="link near-miss-more" onClick={() => setAll((v) => !v)}>
+          {all ? "Fewer" : `${list.length - NEAR_MISS_ROWS} more`}
+        </button>
+      )}
     </div>
   );
 };
@@ -347,6 +395,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
   forceShowCheck = false,
   onOpenNotam,
   onCollapse,
+  onShowNearMiss,
 }) => {
   const [filter, setFilter] = useState<FlightFilter>("all");
   const [showMore, setShowMore] = useState(false);
@@ -426,6 +475,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
             </li>
           </ul>
         )}
+        {safety.check && onShowNearMiss && <NearMissList check={safety.check} onShow={onShowNearMiss} />}
         {(showCheck || forceShowCheck) && safety.check && <SafetyCheckTable check={safety.check} riskLabel={`Pc ${pow10(riskExp)}`} />}
       </section>
 

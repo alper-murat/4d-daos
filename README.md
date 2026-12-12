@@ -80,6 +80,7 @@ flowchart LR
 
 4. **Independent Safety Check: does the plan hold on debris it never saw?**
    - Every plan is replayed against a new Monte Carlo run: a new random seed and twice the fragments, positions every 10 s ([`backend/app/safety.py`](backend/app/safety.py), `POST /api/safety-check`). Three plans are compared: **do nothing** (every flight on its filed route), the **static closure** (blocked flights stay out of the air) and the **4D plan**. For each: flights over the `Pc` target, re-scored with the same impact model on volumes rebuilt from the new run; flights a hazardous fragment came within 5 NM and 1,000 ft of; the nearest debris at the same level. Plus the share of the new run's debris inside the plan's 4D volumes. The Results panel shows it once the plan settles, and the NOTAM carries it.
+   - **The near-misses the plan avoids, on the map.** Each filed route that the new run's debris comes within 5 NM and 1,000 ft of is listed under Results (`near_misses`: when, where, how close, and the nearest debris on the route the 4D plan gives the flight instead), and marked on the map at the point it happens. Around that moment the flight flies its filed route as a pale ghost inside its 5 NM separation bubble, the fragment flashes inside it, and a label says how close it came and what the plan did instead. Clicking a near-miss, in the list or on the map, flies the camera there, starts a few minutes before and slows playback through it. Monte Carlo at default settings: 1 in the Caribbean, 4 at Cape Canaveral (one 170 m away; rerouted to 102–131 km from debris), 9 over Iberia; none on the 4D plan's routes.
    - Default settings (Iberia: forecast 15 min ahead):
 
      | Scenario (engine) | Airspace kept open | Do nothing: over target / within 5 NM | 4D plan: over target / within 5 NM | Nearest debris, 4D plan | Debris inside 4D volumes |
@@ -126,7 +127,7 @@ npm run dev -- --host 127.0.0.1 --port 5173
 
 ### Verification & Tests
 ```bash
-# Backend physics, risk model, conformal surrogate, reentry window, safety check, reentry watchlist, orbital breakups, conjunctions, scenarios & space endpoints (56 tests)
+# Backend physics, risk model, conformal surrogate, reentry window, safety check, reentry watchlist, orbital breakups, conjunctions, scenarios & space endpoints (58 tests)
 backend/.venv/bin/python -m pytest backend/tests/test_engine.py -v
 
 # Retrain the surrogate and re-measure held-out coverage (~3 min)

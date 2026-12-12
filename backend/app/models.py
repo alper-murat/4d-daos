@@ -238,6 +238,26 @@ class PlanSafety(BaseModel):
     closest_km: float | None  # closest hazardous fragment within 1,000 ft vertically, any flight
 
 
+class NearMiss(BaseModel):
+    """A filed route that a hazardous fragment of the independent run came within
+    separation of (5 NM horizontally, 1,000 ft vertically): what the plan avoids."""
+
+    callsign: str
+    time_min: float
+    miss_km: float  # horizontal distance to the fragment
+    # The aircraft on its filed route at that moment, and the fragment
+    lon: float
+    lat: float
+    alt_m: float
+    debris_lon: float
+    debris_lat: float
+    debris_alt_m: float
+    plan_status: Literal["CLEAR", "REROUTED", "HELD"]
+    # Closest hazardous fragment within 1,000 ft on the route flown under the 4D plan;
+    # None when none came that close all hour
+    plan_closest_km: float | None
+
+
 class SafetyCheck(BaseModel):
     """Independent check of a plan: a new, larger Monte Carlo run the plan never saw."""
 
@@ -255,6 +275,8 @@ class SafetyCheck(BaseModel):
     risk_threshold_pc: float
     passed: bool
     compute_ms: float
+    # Filed routes inside separation of debris, closest first
+    near_misses: list[NearMiss] = Field(default_factory=list)
 
 
 class NotamResponse(BaseModel):

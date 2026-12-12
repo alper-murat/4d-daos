@@ -266,6 +266,21 @@ export interface PlanSafety {
 }
 
 /** Independent check: the plan replayed on a new, larger Monte Carlo run it never saw */
+/** A filed route that debris of the independent run came within 5 NM / 1,000 ft of */
+export interface NearMiss {
+  callsign: string;
+  time_min: number;
+  miss_km: number;
+  lon: number;
+  lat: number;
+  alt_m: number;
+  debris_lon: number;
+  debris_lat: number;
+  debris_alt_m: number;
+  plan_status: "CLEAR" | "REROUTED" | "HELD";
+  plan_closest_km: number | null;
+}
+
 export interface SafetyCheck {
   plan_fragments: number;
   check_fragments: number;
@@ -281,6 +296,8 @@ export interface SafetyCheck {
   risk_threshold_pc: number;
   passed: boolean;
   compute_ms: number;
+  // Filed routes inside separation of debris, closest first
+  near_misses?: NearMiss[];
 }
 
 export interface NotamResponse {

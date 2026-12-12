@@ -34,6 +34,7 @@ from shapely.geometry import Polygon
 from .airspace import FL_BANDS, build_4d_hazard_slices
 from .models import (
     FlightPathResult,
+    NearMiss,
     PlanSafety,
     SafetyCheck,
     SimulationResponse,
@@ -41,6 +42,7 @@ from .models import (
 )
 from .physics import (
     _deterministic_seed,
+    local_km_to_lonlat,
     lonlat_to_local_km,
     run_monte_carlo_dispersion,
 )
@@ -203,6 +205,9 @@ def run_safety_check(ctx: PlanContext, sim: SimulationResponse) -> SafetyCheck:
     pz = np.array([p[2] for p in pos])
     pv = np.array([p[3] for p in pos])
     closest = np.full(len(paths), np.inf)
+    # Where each route's closest approach happens: sample index and the fragment (x, y, z)
+    closest_k = np.full(len(paths), -1, dtype=np.int64)
+    closest_frag = np.zeros((len(paths), 3))
     if len(paths):
         for k, snap in enumerate(snaps):
             live = np.flatnonzero(pv[:, k])
@@ -217,7 +222,14 @@ def run_safety_check(ctx: PlanContext, sim: SimulationResponse) -> SafetyCheck:
             same_level = np.abs(pz[live, k][:, None] - fz[None, :]) <= SEPARATION_V_M
             d2 = (px[live, k][:, None] - fx[None, :]) ** 2 + (py[live, k][:, None] - fy[None, :]) ** 2
             d2 = np.where(same_level, d2, np.inf)
-            closest[live] = np.minimum(closest[live], np.sqrt(d2.min(axis=1)))
+            j = d2.argmin(axis=1)
+            d = np.sqrt(d2[np.arange(live.size), j])
+            better = d < closest[live]
+            if np.any(better):
+                rows = live[better]
+                closest[rows] = d[better]
+                closest_k[rows] = k
+                closest_frag[rows] = np.column_stack([fx[j[better]], fy[j[better]], fz[j[better]]])
 
     def _plan(name: str, idx: list[int]) -> PlanSafety:
         e = expected[idx] if idx else np.zeros(0)
@@ -238,6 +250,31 @@ def run_safety_check(ctx: PlanContext, sim: SimulationResponse) -> SafetyCheck:
     static = _plan("static", [i for i, f in enumerate(flights) if f.static_status == "CLEAR"])
     dynamic = _plan("dynamic", dyn_idx)
 
+    near_misses: list[NearMiss] = []
+    for i, f in enumerate(flights):
+        k = int(closest_k[i])
+        if not closest[i] < SEPARATION_H_KM or k < 0:
+            continue
+        lon, lat = local_km_to_lonlat(px[i, k], py[i, k], origin_lat, origin_lon)
+        dlon, dlat = local_km_to_lonlat(closest_frag[i, 0], closest_frag[i, 1], origin_lat, origin_lon)
+        plan_km = closest[dyn_idx[i]]
+        near_misses.append(
+            NearMiss(
+                callsign=f.callsign,
+                time_min=round(float(times_s[k]) / 60.0, 3),
+                miss_km=round(float(closest[i]), 2),
+                lon=round(float(lon), 4),
+                lat=round(float(lat), 4),
+                alt_m=round(float(pz[i, k]), 0),
+                debris_lon=round(float(dlon), 4),
+                debris_lat=round(float(dlat), 4),
+                debris_alt_m=round(float(closest_frag[i, 2]), 0),
+                plan_status=f.daos_status,
+                plan_closest_km=round(float(plan_km), 1) if np.isfinite(plan_km) else None,
+            )
+        )
+    near_misses.sort(key=lambda m: m.miss_km)
+
     worst = int(np.argmax(expected[dyn_idx])) if dyn_idx else None
     contained_pct = round(100.0 * inside / samples, 1) if samples else 100.0
     return SafetyCheck(
@@ -257,6 +294,7 @@ def run_safety_check(ctx: PlanContext, sim: SimulationResponse) -> SafetyCheck:
         risk_threshold_pc=ctx.risk_threshold_pc,
         passed=dynamic.flights_over_target == 0 and dynamic.flights_within_separation == 0,
         compute_ms=round((time.thread_time() - t0) * 1000.0, 1),
+        near_misses=near_misses,
     )
 
 

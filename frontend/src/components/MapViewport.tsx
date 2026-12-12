@@ -54,6 +54,7 @@ import {
   type MeteorFragment,
 } from "../utils/meteorGraphics";
 import { debrisColor, fragmentEventsFrame, type FxSegment } from "../utils/fragmentFx";
+import { fmtMiss, fmtSimTime, nearMissKept, nearMissPlanText } from "../utils/nearMiss";
 import { slicesByBand } from "../closure";
 import type { CloudPoint } from "../breakup";
 import { PRIMARY_COLOR, SECONDARY_COLOR, STATUS_COLOR, fmtOdds } from "./ConjunctionsTab";
@@ -69,6 +70,7 @@ import type {
   FlightPathResult,
   GlobalPlaneTuple,
   HazardSlice,
+  NearMiss,
   SimulationResponse,
   ViewMode,
   WatchTrack,
@@ -499,7 +501,17 @@ interface MapViewportProps {
   conjunctions?: Conjunction[] | null;
   selectedConjunction?: string | null;
   onSelectConjunction?: (id: string | null) => void;
+  /** Filed routes that debris came within separation of (independent safety check) */
+  nearMisses?: NearMiss[] | null;
+  /** The near-miss picked to be played: the camera flies to it */
+  nearMissFocus?: { callsign: string; nonce: number } | null;
+  onFocusNearMiss?: (callsign: string) => void;
 }
+
+/** A near-miss is played from this long before it to this long after (sim minutes) */
+const NEAR_MISS_LEAD_MIN = 6;
+const NEAR_MISS_TAIL_MIN = 3;
+const SEPARATION_M = 9260; // 5 NM
 
 export interface BreakupCloudView {
   points: CloudPoint[];
@@ -704,6 +716,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   conjunctions,
   selectedConjunction,
   onSelectConjunction,
+  nearMisses,
+  nearMissFocus,
+  onFocusNearMiss,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -1103,6 +1118,28 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       duration: 850,
     });
   }, [selectedCallsign]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Fly to a near-miss picked in the results panel. Its point is drawn at height H, which
+  // a camera pitched p sees where the ground is H tan(p) further along the view
+  useEffect(() => {
+    if (!nearMissFocus || !nearMisses || !mapRef.current || isGlobeRef.current) return;
+    const nm = nearMisses.find((n) => n.callsign === nearMissFocus.callsign);
+    if (!nm) return;
+    const map = mapRef.current;
+    const pitch = 55;
+    const bearing = map.getBearing();
+    const shiftKm = (nm.alt_m * verticalScale * Math.tan((pitch * Math.PI) / 180)) / 1000;
+    const b = (bearing * Math.PI) / 180;
+    const cosLat = Math.max(0.2, Math.cos((nm.lat * Math.PI) / 180));
+    map.flyTo({
+      center: [nm.lon + (shiftKm * Math.sin(b)) / (111.2 * cosLat), nm.lat + (shiftKm * Math.cos(b)) / 111.2],
+      zoom: 7.6,
+      pitch,
+      bearing,
+      duration: 1600,
+      essential: true,
+    });
+  }, [nearMissFocus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Smooth Follow-Flight 3D Chase Camera
   useEffect(() => {
@@ -1825,6 +1862,215 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         },
       })
     );
+
+    // 5C. Near-misses the plan avoids: where a flight on its filed route would have come
+    // within 5 NM and 1,000 ft of debris on the independent run (the safety check). A
+    // marker stays all hour; around the moment, the flight flies its filed route as a ghost
+    // inside its separation bubble, and the fragment flashes in it
+    if (nearMisses && nearMisses.length > 0 && viewMode !== "static" && !isGlobeMode) {
+      const flightsBy = new Map(sim.flights.map((f) => [f.callsign, f]));
+      const focusCs = nearMissFocus?.callsign ?? null;
+      const smooth01 = (x: number) => {
+        const t = Math.max(0, Math.min(1, x));
+        return t * t * (3 - 2 * t);
+      };
+      type Pos3 = [number, number, number];
+      type NearMissGhost = { nm: NearMiss; pos: Pos3; bearingDeg: number; trail: Pos3[]; a: number; flash: number };
+      const ghosts: NearMissGhost[] = [];
+      const filedStretches: { nm: NearMiss; path: Pos3[] }[] = [];
+      for (const nm of nearMisses) {
+        const f = flightsBy.get(nm.callsign);
+        if (!f) continue;
+        // The stretch of the filed route leading into the near-miss
+        const stretch = sliceContrailPath(f.original_path_4d, nm.time_min + 1.5, 9, verticalScale);
+        if (stretch.length >= 2) filedStretches.push({ nm, path: stretch });
+        const dt = currentTimeMin - nm.time_min;
+        if (dt < -NEAR_MISS_LEAD_MIN || dt > NEAR_MISS_TAIL_MIN) continue;
+        const pose = interpolateFlightPose(f.original_path_4d, currentTimeMin, verticalScale);
+        if (!pose) continue;
+        const a =
+          dt < 0 ? smooth01((dt + NEAR_MISS_LEAD_MIN) / 1.2) : 1 - smooth01((dt - (NEAR_MISS_TAIL_MIN - 1.2)) / 1.2);
+        ghosts.push({
+          nm,
+          pos: pose.position,
+          bearingDeg: pose.bearingDeg,
+          trail: sliceContrailPath(f.original_path_4d, currentTimeMin, 5, verticalScale),
+          a,
+          flash: Math.exp(-Math.abs(dt) / 0.35),
+        });
+      }
+      const red = (nm: NearMiss): [number, number, number] =>
+        nearMissKept(nm) ? [239, 68, 68] : [248, 113, 113];
+
+      layers.push(
+        new PathLayer<{ nm: NearMiss; path: Pos3[] }>({
+          id: "near-miss-filed-routes",
+          data: filedStretches,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d.path,
+          getColor: (d) => [...red(d.nm), d.nm.callsign === focusCs ? 170 : 95] as [number, number, number, number],
+          getWidth: (d) => (d.nm.callsign === focusCs ? 2.2 : 1.5),
+          // Drawn through the closure volumes: the near-misses happen inside them
+          parameters: OVERLAY_PARAMS,
+          updateTriggers: { getColor: [focusCs], getWidth: [focusCs] },
+        })
+      );
+
+      if (ghosts.length > 0) {
+        const debris = ghosts.filter((g) => g.flash > 0.05);
+        layers.push(
+          new ScatterplotLayer<NearMissGhost>({
+            id: "near-miss-bubbles",
+            data: ghosts,
+            pickable: false,
+            radiusUnits: "meters",
+            getPosition: (g) => g.pos,
+            getRadius: SEPARATION_M,
+            filled: true,
+            getFillColor: (g) => [...red(g.nm), (16 + 80 * g.flash) * g.a] as [number, number, number, number],
+            stroked: true,
+            lineWidthUnits: "pixels",
+            getLineWidth: 1.6,
+            getLineColor: (g) => [252, 165, 165, 215 * g.a],
+            parameters: OVERLAY_PARAMS,
+          }),
+          new PathLayer<NearMissGhost>({
+            id: "near-miss-ghost-trails",
+            data: ghosts.filter((g) => g.trail.length >= 2),
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (g) => g.trail,
+            getColor: (g) => [252, 165, 165, 150 * g.a],
+            getWidth: 2.2,
+            parameters: OVERLAY_PARAMS,
+          }),
+          new SimpleMeshLayer<NearMissGhost>({
+            id: "near-miss-ghost-jets",
+            data: ghosts,
+            mesh: JET_MESH,
+            pickable: false,
+            sizeScale: jetScaleMeters,
+            getPosition: (g) => g.pos,
+            getOrientation: (g) => [0, -g.bearingDeg, 0],
+            getColor: (g) => [252, 165, 165, 175 * g.a],
+            parameters: OVERLAY_PARAMS,
+          })
+        );
+        if (debris.length > 0) {
+          layers.push(
+            new PathLayer<NearMissGhost>({
+              id: "near-miss-links",
+              data: debris,
+              pickable: false,
+              widthUnits: "pixels",
+              getPath: (g) => [g.pos, [g.nm.debris_lon, g.nm.debris_lat, g.nm.debris_alt_m * verticalScale]],
+              getColor: (g) => [255, 255, 255, 190 * g.flash * g.a],
+              getWidth: 1.2,
+              parameters: OVERLAY_PARAMS,
+            }),
+            new IconLayer<NearMissGhost>({
+              id: "near-miss-debris-glow",
+              data: debris,
+              pickable: false,
+              billboard: true,
+              iconAtlas: FX_ATLAS_URL,
+              iconMapping: FX_ICON_MAPPING,
+              sizeUnits: "pixels",
+              getPosition: (g) => [g.nm.debris_lon, g.nm.debris_lat, g.nm.debris_alt_m * verticalScale],
+              getIcon: () => "glow",
+              getSize: (g) => 14 + 30 * g.flash,
+              getColor: (g) => [255, 196, 130, 255 * g.flash * g.a],
+              parameters: ADDITIVE_PARAMS,
+            }),
+            new ScatterplotLayer<NearMissGhost>({
+              id: "near-miss-debris",
+              data: debris,
+              pickable: false,
+              radiusUnits: "pixels",
+              getPosition: (g) => [g.nm.debris_lon, g.nm.debris_lat, g.nm.debris_alt_m * verticalScale],
+              getRadius: 3,
+              getFillColor: (g) => [255, 246, 232, 255 * Math.min(1, g.flash * 2) * g.a],
+              stroked: true,
+              lineWidthUnits: "pixels",
+              getLineWidth: 1,
+              getLineColor: (g) => [24, 22, 20, 200 * Math.min(1, g.flash * 2) * g.a],
+              parameters: OVERLAY_PARAMS,
+            })
+          );
+        }
+        // One label at a time, as near-misses cluster: the one picked, else the one closest
+        // to its moment
+        const labelled =
+          ghosts.find((g) => g.nm.callsign === focusCs) ??
+          ghosts.reduce((best, g) =>
+            Math.abs(currentTimeMin - g.nm.time_min) < Math.abs(currentTimeMin - best.nm.time_min) ? g : best
+          );
+        layers.push(
+          new TextLayer<NearMissGhost>({
+            id: "near-miss-labels",
+            // deck.gl's default font atlas is ASCII only
+            data: [labelled],
+            pickable: false,
+            getPosition: (g) => g.pos,
+            getText: (g) =>
+              `${g.nm.callsign} on its filed route\n${fmtMiss(g.nm.miss_km)} from debris at ${fmtSimTime(g.nm.time_min)}\n${nearMissPlanText(g.nm)}`,
+            getSize: 11,
+            lineHeight: 1.25,
+            getColor: (g) => [254, 202, 202, 255 * g.a],
+            getTextAnchor: "middle",
+            getAlignmentBaseline: "bottom",
+            getPixelOffset: [0, -30],
+            fontFamily: "Inter, system-ui, sans-serif",
+            background: true,
+            getBackgroundColor: (g) => [17, 18, 21, 220 * g.a],
+            getBorderColor: (g) => [...red(g.nm), 170 * g.a] as [number, number, number, number],
+            getBorderWidth: 1,
+            backgroundPadding: [6, 4],
+            parameters: OVERLAY_PARAMS,
+          })
+        );
+      }
+
+      layers.push(
+        new ScatterplotLayer<NearMiss>({
+          id: "near-miss-markers",
+          data: nearMisses.filter((nm) => flightsBy.has(nm.callsign)),
+          pickable: true,
+          radiusUnits: "pixels",
+          getPosition: (nm) => [nm.lon, nm.lat, nm.alt_m * verticalScale],
+          getRadius: (nm) => (nm.callsign === focusCs ? 7.5 : 5.5),
+          filled: true,
+          getFillColor: (nm) => [...red(nm), 80] as [number, number, number, number],
+          stroked: true,
+          lineWidthUnits: "pixels",
+          getLineWidth: 1.6,
+          getLineColor: (nm) => [...red(nm), 240] as [number, number, number, number],
+          parameters: OVERLAY_PARAMS,
+          onClick: (info) => {
+            if (info.object && onFocusNearMiss) onFocusNearMiss(info.object.callsign);
+          },
+          onHover: (info) => {
+            if (info.object) {
+              const nm = info.object;
+              setHoverInfo({
+                x: info.x,
+                y: info.y,
+                title: `${nm.callsign}: near-miss on its filed route`,
+                lines: [
+                  `${fmtMiss(nm.miss_km)} from debris at ${fmtSimTime(nm.time_min)}, FL${Math.round(nm.alt_m / 30.48 / 10) * 10}`,
+                  nearMissPlanText(nm),
+                  "On a Monte Carlo run the plan never saw. Click to play it.",
+                ],
+              });
+            } else {
+              setHoverInfo(null);
+            }
+          },
+          updateTriggers: { getRadius: [focusCs] },
+        })
+      );
+    }
 
     // 6. Jet-Stream Wind Field Vector Arrows
     const windArrows = buildWindArrows(sim, windSpeedMultiplier, windDirOffsetDeg, verticalScale);
@@ -3200,6 +3446,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     conjunctions,
     selectedConjunction,
     onSelectConjunction,
+    nearMisses,
+    nearMissFocus,
+    onFocusNearMiss,
   ]);
 
   return (

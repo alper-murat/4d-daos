@@ -34,6 +34,7 @@ import { mapApiSpaceObjects, SPACE_CATALOG, type SpaceObject } from "./utils/spa
 import { fmtOdds } from "./components/ConjunctionsTab";
 import { fmtUtc } from "./components/WatchlistTab";
 import { breakupFx, fxPlaybackRate } from "./utils/explosionFx";
+import { nearMissPlaybackRate } from "./utils/nearMiss";
 import type {
   BreakupEventKey,
   ConjunctionsResponse,
@@ -726,8 +727,34 @@ export const App: React.FC = () => {
     []
   );
 
+  // A near-miss picked in the results panel: the camera goes there and playback slows
+  // through it. Cleared by a new plan.
+  const [nearMissFocus, setNearMissFocus] = useState<{ callsign: string; nonce: number } | null>(null);
+  useEffect(() => setNearMissFocus(null), [sim]);
+  const nearMisses = safety.check?.near_misses ?? null;
+  const focusedNearMissMin = useMemo(
+    () =>
+      nearMissFocus ? nearMisses?.find((n) => n.callsign === nearMissFocus.callsign)?.time_min ?? null : null,
+    [nearMissFocus, nearMisses]
+  );
+  const handleShowNearMiss = useCallback(
+    (callsign: string) => {
+      const nm = nearMisses?.find((n) => n.callsign === callsign);
+      if (!nm) return;
+      blastShotRef.current = null;
+      if (blastHoldRef.current) window.clearTimeout(blastHoldRef.current);
+      setFollowFlight(false);
+      setIsPlaying(false);
+      // Start a little before, while the flight is still approaching
+      setCurrentTimeMin(Math.max(0, nm.time_min - 3));
+      setNearMissFocus({ callsign, nonce: Date.now() });
+      blastHoldRef.current = window.setTimeout(() => setIsPlaying(true), isGlobeMode ? 300 : 1800);
+    },
+    [nearMisses, isGlobeMode]
+  );
+
   // Smooth 60fps animation loop for 4D playback; it slows around the breakup so the
-  // explosion can be seen at any speed
+  // explosion can be seen at any speed, and through a near-miss being shown
   const breakupMin = useMemo(() => breakupFx(sim)?.tMin ?? null, [sim]);
   useEffect(() => {
     if (!isPlaying) return;
@@ -738,7 +765,9 @@ export const App: React.FC = () => {
       const dtSec = Math.min(0.1, (now - lastTs) / 1000);
       lastTs = now;
       setCurrentTimeMin((prev) => {
-        const rate = breakupMin == null ? 1 : fxPlaybackRate(prev - breakupMin);
+        const rate =
+          (breakupMin == null ? 1 : fxPlaybackRate(prev - breakupMin)) *
+          (focusedNearMissMin == null ? 1 : nearMissPlaybackRate(prev - focusedNearMissMin));
         const next = prev + dtSec * speed * 0.9 * rate;
         return next > 60 ? 0 : next;
       });
@@ -747,7 +776,7 @@ export const App: React.FC = () => {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, speed, breakupMin]);
+  }, [isPlaying, speed, breakupMin, focusedNearMissMin]);
 
   // Trigger live HUD toast when playback crosses a band's reopen_min
   useEffect(() => {
@@ -1083,6 +1112,9 @@ export const App: React.FC = () => {
         breakupCloud={spotlight ? null : breakupCloud}
         conjunctions={spotlight ? null : conjunctions?.conjunctions ?? null}
         selectedConjunction={selectedConjunction}
+        nearMisses={spotlight ? null : nearMisses}
+        nearMissFocus={nearMissFocus}
+        onFocusNearMiss={handleShowNearMiss}
         onSelectConjunction={handleSelectConjunction}
         insetLeft={leftOpen ? 282 : 0}
         insetRight={rightOpen ? 310 : 0}
@@ -1346,6 +1378,7 @@ export const App: React.FC = () => {
           forceShowCheck={tourShowsCheck}
           onOpenNotam={handleOpenNotam}
           onCollapse={() => setRightOpen(false)}
+          onShowNearMiss={handleShowNearMiss}
         />
       ) : (
         <button
@@ -1472,6 +1505,15 @@ export const App: React.FC = () => {
               <span className="legend-dot" style={{ background: "#7dd3fc" }} />
               Other live traffic
             </span>
+            {nearMisses && nearMisses.length > 0 && !isGlobeMode && (
+              <span
+                className="legend-item"
+                title="Where a flight on its filed route would have come within 5 NM and 1,000 ft of debris, on a Monte Carlo run the plan never saw. Click one, or pick it in Results, to play it."
+              >
+                <span className="legend-ring" style={{ borderColor: "#f87171", background: "rgba(248, 113, 113, 0.3)" }} />
+                Near-miss on a filed route
+              </span>
+            )}
             </>
           )}
           {watchTrack && !spotlight && (

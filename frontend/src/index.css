@@ -444,6 +444,45 @@ textarea {
   color: var(--text-muted);
 }
 
+/* Near-misses the plan avoids */
+.near-miss-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 8px;
+}
+.near-miss-head {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+.near-miss-row {
+  background: none;
+  border: none;
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: 64px 1fr auto;
+  gap: 8px;
+  align-items: center;
+  font-size: 11.5px;
+  text-align: left;
+  padding: 3px 4px;
+  margin: 0 -4px;
+  border-radius: 4px;
+  color: var(--text-primary);
+}
+.near-miss-row:hover {
+  background: rgba(248, 113, 113, 0.1);
+}
+.near-miss-row .near-miss-ok {
+  color: var(--text-muted);
+}
+.near-miss-more {
+  align-self: flex-start;
+  font-size: 11px;
+  margin-top: 2px;
+}
+
 /* Key/value list */
 .kv {
   display: grid;

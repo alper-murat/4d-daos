@@ -836,6 +836,29 @@ def test_safety_check_replays_three_plans_on_an_independent_run() -> None:
         assert c["contained_pct"] >= c["containment_target_pct"]
 
 
+def test_safety_check_locates_the_near_misses_the_plan_avoids() -> None:
+    body = {"scenario_id": "cape_canaveral_abort", "engine": "monte_carlo"}
+    sim = client.post("/api/simulate", json=body).json()
+    c = client.post("/api/safety-check", json=body).json()
+    plans = {p["plan"]: p for p in c["plans"]}
+    misses = c["near_misses"]
+    # One per filed route inside separation, closest first
+    assert misses and len(misses) == plans["do_nothing"]["flights_within_separation"]
+    assert [m["miss_km"] for m in misses] == sorted(m["miss_km"] for m in misses)
+    assert round(misses[0]["miss_km"], 1) == plans["do_nothing"]["closest_km"]
+    status = {f["callsign"]: f["daos_status"] for f in sim["flights"]}
+    for m in misses:
+        assert 0.0 <= m["miss_km"] < 9.26 and 0.0 < m["time_min"] < 60.0
+        assert abs(m["alt_m"] - m["debris_alt_m"]) <= 304.8 + 1.0
+        # The two positions are the stated distance apart
+        cos_lat = np.cos(np.radians(m["lat"]))
+        d_km = 111.2 * np.hypot((m["debris_lon"] - m["lon"]) * cos_lat, m["debris_lat"] - m["lat"])
+        assert abs(d_km - m["miss_km"]) < 0.05
+        # The plan moved every one of them, well clear
+        assert m["plan_status"] == status[m["callsign"]] != "CLEAR"
+        assert m["plan_closest_km"] is None or m["plan_closest_km"] > 9.26
+
+
 def test_safety_check_catches_a_plan_built_without_a_margin(monkeypatch) -> None:
     # Volumes with no margin at all fail on an independent run: the check is not a rubber stamp
     real = main_module.build_4d_hazard_slices

@@ -151,7 +151,7 @@ def _fallback_space_catalog() -> list[dict]:
                     "period_min": period,
                     "velocity_kms": vel,
                     "operator": "Tracked Uncontrolled Fragment",
-                    "risk_note": "High-energy LEO conjunction fragment · Monitored by 4D-DAOS Space Screen",
+                    "risk_note": "High-energy LEO conjunction fragment · Monitored by STRATA Space Screen",
                     "show_orbit_ring": k == 0 and s_idx < 2,
                 }
             )

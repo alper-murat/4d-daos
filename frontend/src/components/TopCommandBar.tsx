@@ -116,7 +116,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   return (
     <header className="top-command-bar">
       <div className="cmd-zone">
-        <span className="cmd-brand">4D-DAOS</span>
+        <span className="cmd-brand">STRATA</span>
         <div className="segmented">
           {SCENARIO_TABS.map(([id, label, hint]) => (
             <button

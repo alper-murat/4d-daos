@@ -186,7 +186,7 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
 
     aixm_geojson = {
         "type": "FeatureCollection",
-        "name": f"4D-DAOS_{sim.scenario.scenario_id}",
+        "name": f"STRATA_{sim.scenario.scenario_id}",
         "generated_utc": now.isoformat(),
         "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:OGC:1.3:CRS84"}},
         "features": features,

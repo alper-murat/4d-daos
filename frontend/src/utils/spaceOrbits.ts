@@ -201,7 +201,7 @@ function buildCatalog(): SpaceObject[] {
         periodMin: shell.period,
         velocityKmS: shell.vel,
         operator: "Tracked Uncontrolled Fragment",
-        riskNote: "High-energy LEO conjunction fragment · Monitored by 4D-DAOS Space Screen",
+        riskNote: "High-energy LEO conjunction fragment · Monitored by STRATA Space Screen",
         showOrbitRing: k === 0 && sIdx < 2,
       });
     }

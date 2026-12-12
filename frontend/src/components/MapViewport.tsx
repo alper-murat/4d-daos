@@ -876,8 +876,10 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
     mapRef.current = map;
     overlayRef.current = overlay;
+    (window as unknown as { __STRATA_MAP__?: maplibregl.Map }).__STRATA_MAP__ = map;
 
     return () => {
+      delete (window as unknown as { __STRATA_MAP__?: maplibregl.Map }).__STRATA_MAP__;
       overlay.finalize();
       map.remove();
       mapRef.current = null;

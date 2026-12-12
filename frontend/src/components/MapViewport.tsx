@@ -59,6 +59,7 @@ import { footprintFrame } from "../utils/footprintFx";
 import { dashRing, hazardArea } from "../utils/hazardArea";
 import { windFlowFrame, type WindStreak } from "../utils/windFlow";
 import { reentryWindowFrame } from "../utils/reentryWindowFx";
+import { FAA_CLOSED_MIN, FAA_ZONES, recordComparison, ringAreaKm2, type FaaZone } from "../utils/flight7Record";
 import { BAND_RGB, closedShare, lonLatAt, nowPlane, spaceTimeData, staticLabelAt, type Pos as StPos, type Slab, type StFlight } from "../utils/spaceTime";
 import { conflictLines, decisionFrame, decisionTag, type ConflictSeg, type FiledGhost } from "../utils/rerouteFx";
 import { SENSOR_INFO, sensorFrame, type SensorFan, type SensorPath, type SensorSite } from "../utils/sensorFx";
@@ -1670,6 +1671,89 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           backgroundPadding: [5, 3],
         })
       );
+    }
+
+    // 1c. Flight 7: what the FAA actually closed that evening, beside the replay's plan (utils/flight7Record.ts)
+    // Its label goes on last, over the traffic that crosses the zone
+    let faaLabel: unknown = null;
+    if (sim.scenario.scenario_id === "starship_flight7" && !isGlobeMode && !spotlight) {
+      const ribbon = FAA_ZONES[0].polygon;
+      // The label on the ribbon's north edge out east, north of Puerto Rico: clear of the replay's own labels
+      const labelAt: [number, number, number] = [
+        ribbon[1][0] + 0.6 * (ribbon[2][0] - ribbon[1][0]),
+        ribbon[1][1] + 0.6 * (ribbon[2][1] - ribbon[1][1]),
+        150,
+      ];
+      const kw = FAA_ZONES[1].polygon;
+      const kwAt: [number, number, number] = [
+        kw.slice(0, -1).reduce((a, p) => a + p[0], 0) / (kw.length - 1),
+        kw.slice(0, -1).reduce((a, p) => a + p[1], 0) / (kw.length - 1),
+        150,
+      ];
+      const rec = recordComparison(sim);
+      layers.push(
+        new PolygonLayer<FaaZone>({
+          id: "faa-zone-fill",
+          data: FAA_ZONES,
+          pickable: true,
+          stroked: false,
+          getPolygon: (d) => d.polygon.map(([lon, lat]) => [lon, lat, 90]),
+          getFillColor: [167, 139, 250, 34],
+          parameters: { depthWriteEnabled: false },
+          onHover: (info: { x: number; y: number; object?: FaaZone }) => {
+            if (info.object) {
+              setHoverInfo({
+                x: info.x,
+                y: info.y,
+                title: "What the FAA closed, 16 Jan 2025",
+                lines: [
+                  `${info.object.label}: ${Math.round(ringAreaKm2(info.object.polygon)).toLocaleString("en-US")} km²`,
+                  `Both zones: ${Math.round(rec.faaAreaKm2).toLocaleString("en-US")} km², every level, about ${FAA_CLOSED_MIN} min`,
+                  "Map data: ProPublica, 8 Jan 2026",
+                ],
+              });
+            } else {
+              setHoverInfo(null);
+            }
+          },
+        }),
+        new PathLayer<[number, number, number][]>({
+          id: "faa-zone-outline",
+          data: FAA_ZONES.map((z) => z.polygon.map(([lon, lat]) => [lon, lat, 140] as [number, number, number])),
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [196, 181, 253, 235],
+          getWidth: 2.2,
+          parameters: OVERLAY_PARAMS,
+        })
+      );
+      faaLabel = new TextLayer<{ position: [number, number, number]; text: string; small?: boolean }>({
+        id: "faa-zone-label",
+        // ASCII only (deck.gl's default font atlas)
+        data: [
+          {
+            position: labelAt,
+            text: "What the FAA closed, 16 Jan 2025",
+          },
+          { position: kwAt, text: "FAA closure south of Key West", small: true },
+        ],
+        pickable: false,
+        getPosition: (d) => d.position,
+        getText: (d) => d.text,
+        getSize: (d) => (d.small ? 10 : 11),
+        getColor: [221, 214, 254, 240],
+        getTextAnchor: "middle",
+        getAlignmentBaseline: (d) => (d.small ? "center" : "bottom"),
+        getPixelOffset: (d) => (d.small ? [0, 0] : [0, -6]),
+        fontFamily: "Inter, system-ui, sans-serif",
+        background: true,
+        getBackgroundColor: [17, 18, 21, 215],
+        getBorderColor: [167, 139, 250, 150],
+        getBorderWidth: 1,
+        backgroundPadding: [5, 3],
+        parameters: OVERLAY_PARAMS,
+      });
     }
 
     // 2. 4D-DAOS Stratified Volumetric Shells, Dual Conformal Envelopes & 8-Octant Ribs
@@ -4224,6 +4308,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       }
     }
 
+    if (faaLabel) layers.push(faaLabel);
     overlayRef.current.setProps({
       layers: (spaceMode ? layers.filter((l) => isSpaceLayerId((l as { id: string }).id)) : layers) as never[],
     });

@@ -7,6 +7,7 @@ import {
   Focus,
   Globe,
   HelpCircle,
+  Hourglass,
   MapPin,
   Maximize2,
   Minimize2,
@@ -27,6 +28,7 @@ interface TopCommandBarProps {
   dropPinMode: boolean;
   showVerticalRadar: boolean;
   isHorizon: boolean;
+  isSpaceTime: boolean;
   isGlobeMode: boolean;
   showSpaceLayer: boolean;
   demoActive: boolean;
@@ -40,6 +42,7 @@ interface TopCommandBarProps {
   onToggleDropPin: () => void;
   onToggleVerticalRadar: () => void;
   onToggleHorizon: () => void;
+  onToggleSpaceTime: () => void;
   onToggleDemo: () => void;
   onToggleFocus: () => void;
   onToggleSpotlight: () => void;
@@ -48,6 +51,7 @@ interface TopCommandBarProps {
 
 const SCENARIO_TABS: [ScenarioId, string, string][] = [
   ["caribbean_breakup", "Caribbean", "Launch anomaly: booster breakup over the Caribbean"],
+  ["starship_flight7", "Flight 7", "Replay: Starship Flight 7 (16 Jan 2025) from its public telemetry, in that hour's winds"],
   ["iberian_reentry", "Iberia", "Uncontrolled reentry: decaying upper stage over Spain"],
   ["cape_canaveral_abort", "Cape", "Launch anomaly: ascent abort off Cape Canaveral"],
 ];
@@ -85,6 +89,8 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   globalShownCount,
   dropPinMode,
   showVerticalRadar,
+  isSpaceTime,
+  onToggleSpaceTime,
   isHorizon,
   isGlobeMode,
   showSpaceLayer,
@@ -172,6 +178,13 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           </IconButton>
           <IconButton title="Side-on view (H)" active={isHorizon} onClick={onToggleHorizon}>
             <Eye size={14} />
+          </IconButton>
+          <IconButton
+            title={isGlobeMode ? "Space-time view (T): not on the globe" : "Space-time view: height is time (T)"}
+            active={isSpaceTime && !isGlobeMode}
+            onClick={onToggleSpaceTime}
+          >
+            <Hourglass size={14} />
           </IconButton>
           <IconButton title="Altitude profile" active={showVerticalRadar} onClick={onToggleVerticalRadar}>
             <Activity size={14} />

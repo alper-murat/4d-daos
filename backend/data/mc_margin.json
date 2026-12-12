@@ -3,17 +3,17 @@
   "fragments": 2400,
   "launch_anomaly": {
     "q_by_band": [
-      70.05,
-      65.17,
-      63.86,
-      69.31
+      69.52,
+      66.02,
+      63.24,
+      69.48
     ],
-    "test_coverage_pct": 95.5,
+    "test_coverage_pct": 95.4,
     "test_coverage_by_band_pct": [
-      95.0,
-      95.5,
-      95.9,
-      95.5
+      94.8,
+      95.4,
+      96.0,
+      95.4
     ],
     "n_test_slices": 14389,
     "pairs": 120

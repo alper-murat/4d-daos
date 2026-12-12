@@ -40,6 +40,7 @@ import { nearMissPlaybackRate } from "./utils/nearMiss";
 import { ascentRealSec } from "./utils/ascentFx";
 import { hazardArea } from "./utils/hazardArea";
 import { windAt } from "./utils/windFlow";
+import { busiestBand, closedShare, spaceTimeCamera, spaceTimeData } from "./utils/spaceTime";
 import type {
   BreakupEventKey,
   ConjunctionsResponse,
@@ -82,6 +83,8 @@ const DEFAULT_REQUEST: SimulationRequest = {
 /** Default breakup altitude per scenario: launch breakups lower, orbital reentry ~78 km. */
 const DEFAULT_BREAKUP_ALT_KM: Record<string, number> = {
   caribbean_breakup: 68.0,
+  // Flight 7's telemetry coasted to its flight termination (backend scenarios.py)
+  starship_flight7: 76.8,
   cape_canaveral_abort: 62.0,
   iberian_reentry: 78.0,
   tracked_reentry: 78.0,
@@ -281,6 +284,10 @@ export const App: React.FC = () => {
     isGlobeModeRef.current = isGlobeMode;
     if (!isGlobeMode) globeExitAtRef.current = -Infinity;
   }, [isGlobeMode]);
+  // The space-time view: height is time (utils/spaceTime.ts)
+  const [spaceTime, setSpaceTime] = useState<boolean>(false);
+  // Height is time, so one band at a time (or all of them, overlapping)
+  const [spaceTimeBand, setSpaceTimeBand] = useState<string>("all");
 
   // Live CelesTrak Space Catalog & Conjunction Alert
   const [spaceCatalog, setSpaceCatalog] = useState<SpaceObject[]>(SPACE_CATALOG);
@@ -360,6 +367,54 @@ export const App: React.FC = () => {
       if (verticalScale < 6.5) setVerticalScale(7.0);
     }
   }, [cameraPitch, defaultBearing, horizonBearing, verticalScale, handleSetCamera]);
+
+  // Into the space-time view: an oblique look at the hour standing over the closures; out of
+  // it: back to the scenario's own view
+  const frameSpaceTime = (s: SimulationResponse, band: string, duration: number) => {
+    const cam = spaceTimeCamera(s, spaceTimeData(s, viewMode === "static", band), {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+    setCameraPitch(cam.pitch);
+    setCameraBearing(cam.bearing);
+    setCameraCommand((prev) => ({ ...cam, duration, seq: (prev?.seq ?? 0) + 1 }));
+  };
+  const handleToggleSpaceTime = useCallback(() => {
+    if (!sim || (isGlobeMode && !spaceTime)) return;
+    const mv = sim.scenario.map_view;
+    if (spaceTime) {
+      setSpaceTime(false);
+      setCameraPitch(mv.pitch);
+      setCameraBearing(mv.bearing);
+      setCameraCommand((prev) => ({
+        center: [mv.longitude, mv.latitude],
+        zoom: mv.zoom,
+        pitch: mv.pitch,
+        bearing: mv.bearing,
+        duration: 900,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+      return;
+    }
+    setSpaceTime(true);
+    setFollowFlight(false);
+    const band = busiestBand(sim);
+    setSpaceTimeBand(band);
+    frameSpaceTime(sim, band, 1100);
+  }, [sim, spaceTime, viewMode, isGlobeMode]);
+  // Out to the globe (G, or zooming out): the view is left behind
+  useEffect(() => {
+    if (isGlobeMode) setSpaceTime(false);
+  }, [isGlobeMode]);
+  // A new scenario in the view: frame it once its own camera move has started
+  const spaceTimeScenario = spaceTime && sim ? sim.scenario.scenario_id : null;
+  useEffect(() => {
+    if (!spaceTimeScenario || !sim) return;
+    const timer = window.setTimeout(() => frameSpaceTime(sim, spaceTimeBand, 1200), 150);
+    return () => window.clearTimeout(timer);
+    // Only on a scenario change: the band and the plan's details do not move the camera
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spaceTimeScenario]);
 
   const loadGlobalPlanes = useCallback(async (force = false) => {
     try {
@@ -661,6 +716,8 @@ export const App: React.FC = () => {
         setViewMode("compare");
       } else if (e.key.toLowerCase() === "h") {
         handleToggleHorizon();
+      } else if (e.key.toLowerCase() === "t") {
+        handleToggleSpaceTime();
       } else if (e.key.toLowerCase() === "f") {
         handleToggleFocus();
       } else if (e.key.toLowerCase() === "d") {
@@ -678,7 +735,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleToggleHorizon, handleToggleFocus, selectedCallsign]);
+  }, [handleToggleHorizon, handleToggleFocus, handleToggleSpaceTime, selectedCallsign]);
 
   // Debounced simulation fetch whenever parameters change
   useEffect(() => {
@@ -1288,6 +1345,8 @@ export const App: React.FC = () => {
         nearMissFocus={nearMissFocus}
         ascentSec={ascentSec}
         sensors={sensors}
+        spaceTime={spaceTime}
+        spaceTimeBand={spaceTimeBand}
         onFocusNearMiss={handleShowNearMiss}
         onSelectConjunction={handleSelectConjunction}
         insetLeft={leftOpen ? 282 : 0}
@@ -1329,6 +1388,8 @@ export const App: React.FC = () => {
         onToggleDropPin={() => setDropPinMode((d) => !d)}
         onToggleVerticalRadar={() => setShowVerticalRadar((v) => !v)}
         onToggleHorizon={handleToggleHorizon}
+        isSpaceTime={spaceTime}
+        onToggleSpaceTime={handleToggleSpaceTime}
         onToggleDemo={() => applyDemoStep(demoStep === null ? 0 : null)}
         onToggleFocus={handleToggleFocus}
         onToggleSpotlight={() => setSpotlight((v) => !v)}
@@ -1376,6 +1437,45 @@ export const App: React.FC = () => {
             >
               <X size={12} />
             </button>
+          </div>
+        )}
+
+        {/* Space-time view: what the height means */}
+        {spaceTime && !isGlobeMode && demoStep === null && !dropPinMode && sim && (
+          <div className="demo-tour-banner glass-panel space-time-key">
+            <span style={{ fontWeight: 600, color: "#f4f4f5", fontSize: 12 }}>Space-time view: height is time</span>
+            <div style={{ display: "flex", gap: 4, flexWrap: "nowrap" }}>
+                {[...sim.band_reopen_schedule]
+                  .sort((a, b) => b.lower_fl - a.lower_fl)
+                  .map((b) => (
+                    <button
+                      key={b.band_id}
+                      style={{ whiteSpace: "nowrap" }}
+                      className={`chip ${spaceTimeBand === b.band_id ? "on" : ""}`}
+                      onClick={() => setSpaceTimeBand(b.band_id)}
+                      title={`Show the ${b.band_label} band and the flights that cruise in it`}
+                    >
+                      {b.band_label}
+                    </button>
+                  ))}
+                <button
+                  className={`chip ${spaceTimeBand === "all" ? "on" : ""}`}
+                  onClick={() => setSpaceTimeBand("all")}
+                  title="Every band at once: they overlap, since height shows time, not altitude"
+                >
+                  All
+                </button>
+            </div>
+            <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+              T+0 on the ground, T+60 at the top. The static closure stands all hour at every level;{" "}
+              {spaceTimeBand === "all"
+                ? `the 4D plan closes ${Math.round(100 * closedShare(sim, "all"))}% of its volume-hours (the bands overlap here).`
+                : `in ${sim.band_reopen_schedule.find((b) => b.band_id === spaceTimeBand)?.band_label ?? "this band"} the 4D plan closes ${Math.round(
+                    100 * closedShare(sim, spaceTimeBand)
+                  )}% of its area-minutes.`}{" "}
+              Flights are lines through time: a hold is a pillar at the gate, a red stretch is where a filed route met a
+              closure.
+            </span>
           </div>
         )}
 
@@ -1688,7 +1788,7 @@ export const App: React.FC = () => {
               <span className="legend-dot" style={{ background: "#7dd3fc" }} />
               Other live traffic
             </span>
-            {!spotlight && !isGlobeMode && (
+            {!spotlight && !isGlobeMode && !spaceTime && (
               <span
                 className="legend-item"
                 title="Streaks flowing with the wind at the middle of each closure band and at 20 km, labelled with where it blows from and how hard. They turn and speed up with height: that shear is what drifts the debris sideways. Drawn 20 times faster than the wind blows."
@@ -1697,7 +1797,7 @@ export const App: React.FC = () => {
                 Winds by height
               </span>
             )}
-            {!spotlight && !isGlobeMode && sim && (
+            {!spotlight && !isGlobeMode && !spaceTime && sim && (
               <span
                 className="legend-item"
                 title="The three tracking sensors, linked to the climbing vehicle and then the debris cloud: the telemetry downlink (dashes), the range radar (its beam fanned on the ground) and the infrared satellite in geostationary orbit (the beam from above). Switch one off under Tracking sensors: it reads NO TRACK and the plan, re-run without it, widens its volumes. The sites are representative; the fusion uses each sensor's accuracy, not where it is."
@@ -1706,7 +1806,7 @@ export const App: React.FC = () => {
                 Tracking sensors
               </span>
             )}
-            {sim?.debris_footprint && sim.debris_footprint.impacts.length > 0 && (
+            {!spaceTime && sim?.debris_footprint && sim.debris_footprint.impacts.length > 0 && (
               <span
                 className="legend-item"
                 title="Where surviving fragments reach the surface, every simulated fragment: it fills in as they land, brighter where more come down close together"
@@ -1718,7 +1818,7 @@ export const App: React.FC = () => {
                 Debris footprint
               </span>
             )}
-            {sim?.debris_footprint && sim.debris_footprint.impacts.length >= 20 && (
+            {!spaceTime && sim?.debris_footprint && sim.debris_footprint.impacts.length >= 20 && (
               <span
                 className="legend-item"
                 title={
@@ -1735,7 +1835,7 @@ export const App: React.FC = () => {
                 Surface hazard area
               </span>
             )}
-            {nearMisses && nearMisses.length > 0 && !isGlobeMode && (
+            {nearMisses && nearMisses.length > 0 && !isGlobeMode && !spaceTime && (
               <span
                 className="legend-item"
                 title="Where a flight on its filed route would have come within 5 NM and 1,000 ft of debris, on a Monte Carlo run the plan never saw. Click one, or pick it in Results, to play it."

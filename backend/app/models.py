@@ -14,7 +14,12 @@ class SensorLocks(BaseModel):
 
 class SimulationRequest(BaseModel):
     scenario_id: Literal[
-        "caribbean_breakup", "iberian_reentry", "cape_canaveral_abort", "custom_global", "tracked_reentry"
+        "caribbean_breakup",
+        "starship_flight7",
+        "iberian_reentry",
+        "cape_canaveral_abort",
+        "custom_global",
+        "tracked_reentry",
     ] = "caribbean_breakup"
     engine: Literal["surrogate", "monte_carlo"] = "surrogate"
     wind_speed_multiplier: float = Field(1.0, ge=0.4, le=2.2)
@@ -124,6 +129,14 @@ class FlightPathResult(BaseModel):
     daos_path_4d: list[list[float]]
     max_risk_pc: float
     unmitigated_risk_pc: float = 0.0
+    # The 4D-DAOS decision against the filed route: what it costs (delay, fuel, both priced),
+    # and why it was needed: the stretches of the filed route inside the closures in force
+    # (conflict_inside) or, if it never enters one, those carrying most of its risk near one
+    reroute_delay_min: float = 0.0
+    reroute_fuel_kg: float = 0.0
+    reroute_cost_usd: float = 0.0
+    conflict_paths_4d: list[list[list[float]]] = Field(default_factory=list)
+    conflict_inside: bool = False
 
 
 class EconomicsSummary(BaseModel):
@@ -187,7 +200,12 @@ class LaunchSite(BaseModel):
 
 class ScenarioSummary(BaseModel):
     scenario_id: Literal[
-        "caribbean_breakup", "iberian_reentry", "cape_canaveral_abort", "custom_global", "tracked_reentry"
+        "caribbean_breakup",
+        "starship_flight7",
+        "iberian_reentry",
+        "cape_canaveral_abort",
+        "custom_global",
+        "tracked_reentry",
     ]
     name: str
     subtitle: str

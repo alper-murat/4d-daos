@@ -22,6 +22,8 @@ export const SENSOR_INFO: Record<SensorKey, { name: string; label: string; sigma
 const SITES: Partial<Record<ScenarioId, Record<"operator_telemetry" | "primary_radar", [number, number]>>> = {
   // Up-track on Great Exuma; south of the breakup on Great Inagua
   caribbean_breakup: { operator_telemetry: [-75.76, 23.53], primary_radar: [-73.64, 20.98] },
+  // The same sites: the Flight 7 replay breaks up some 50 km from the Caribbean scenario
+  starship_flight7: { operator_telemetry: [-75.76, 23.53], primary_radar: [-73.64, 20.98] },
   // North in Navarre; south-east in La Mancha (both in view beside the Controls panel)
   iberian_reentry: { operator_telemetry: [-1.65, 42.8], primary_radar: [-1.86, 38.95] },
   // Up the coast from the Cape; across the water on Grand Bahama

@@ -130,8 +130,10 @@ def test_both_scenarios_and_economics_guarantees() -> None:
             assert econ["total_flights"] >= 50
             assert econ["static_blocked_flights"] >= 15
             assert econ["flights_kept_operational"] >= 10
-            # The NASA model's light fragments keep launch-breakup bands closed for the hour
-            assert econ["volume_hours_saved_pct"] >= (45.0 if scenario_id == "caribbean_breakup" else 50.0)
+            # The NASA model's light fragments keep launch-breakup bands closed for the hour. The
+            # Caribbean's real winds that evening were light (jet 28 m/s), so its static closure is
+            # small and the Monte Carlo margin takes up more of it
+            assert econ["volume_hours_saved_pct"] >= (40.0 if scenario_id == "caribbean_breakup" else 50.0)
             assert econ["delay_minutes_saved"] > 0.0
             assert econ["fuel_saved_kg"] > 0.0
             assert econ["co2_saved_kg"] > 0.0
@@ -263,8 +265,9 @@ def test_cape_canaveral_space_live_and_validation() -> None:
     assert c_data["scenario"]["scenario_id"] == "cape_canaveral_abort"
     assert c_data["economics"]["total_flights"] >= 50
     assert c_data["economics"]["static_blocked_flights"] >= 15
-    # Fewer than in the Caribbean: the NASA model's light fragments hold the bands all hour
-    assert c_data["economics"]["flights_kept_operational"] >= 8
+    # Fewer than in the Caribbean: the NASA model's light fragments hold the bands all hour,
+    # and that evening's 59 m/s jet spreads them over more of the Florida departure routes
+    assert c_data["economics"]["flights_kept_operational"] >= 6
     assert c_data["economics"]["volume_hours_saved_pct"] >= 50.0
     assert c_data["economics"]["max_aircraft_risk_pc"] < 1e-7
 
@@ -1063,3 +1066,42 @@ def test_request_defaults_match_the_ui() -> None:
     # A reentry plan is re-issued once the breakup is seen unless the request says otherwise
     w = client.post("/api/simulate", json={"scenario_id": "iberian_reentry"}).json()["reentry_window"]
     assert w["replan_min"] is not None
+
+
+def test_starship_flight7_replay_starts_from_the_telemetry_and_lands_on_the_caicos() -> None:
+    """The replay's breakup state is Flight 7's telemetry at loss of signal (T+8:26: 146 km,
+    21,317 km/h, near the top of the climb) coasted to the flight termination at T+11:23,
+    and its debris comes down where Flight 7's was found."""
+    import math
+
+    from app.physics import effective_gravity
+
+    s = SCENARIOS["starship_flight7"].summary
+    alt, vz, vh, dt = 146_000.0, 0.0, 21317.0 / 3.6, 0.01
+    for _ in range(int(177 / dt)):
+        vz -= float(effective_gravity(vh * vh, alt)) * dt
+        alt += vz * dt
+    assert abs(alt / 1000.0 - s.default_breakup_alt_km) < 0.5
+    assert abs(vz - s.initial_vz_ms) < 10.0
+    assert abs(vh - s.initial_speed_ms) < 1.0
+
+    req = {"scenario_id": "starship_flight7", "engine": "surrogate", "breakup_alt_km": s.default_breakup_alt_km}
+    body = client.post("/api/simulate", json=req).json()
+    # 5.9 km/s is far outside the surrogate's launch training range: Monte Carlo, saying why
+    metrics = body["engine_metrics"]
+    assert metrics["engine_used"] == "monte_carlo"
+    assert "outside the surrogate's training range" in metrics["engine_note"]
+    assert metrics["wind_source"] == "gfs-archive-2025-01-16T22:48Z"
+    # Debris comes down on Providenciales and South Caicos, where it was found
+    impacts = body["debris_footprint"]["impacts"]
+    for lat, lon in [(21.78, -72.27), (21.52, -71.52)]:
+        kx = 111.2 * math.cos(math.radians(lat))
+        nearest = min(math.hypot((p[0] - lon) * kx, (p[1] - lat) * 111.2) for p in impacts)
+        assert nearest < 15.0
+    # The plan protects every flight, and holds up on an independent run
+    assert body["economics"]["risk_compliant"]
+    check = client.post("/api/safety-check", json=req).json()
+    plans = {p["plan"]: p for p in check["plans"]}
+    assert plans["dynamic"]["flights_over_target"] == 0
+    assert plans["dynamic"]["flights_within_separation"] == 0
+    assert check["contained_pct"] >= 99.0

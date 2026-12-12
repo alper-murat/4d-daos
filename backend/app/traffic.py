@@ -34,6 +34,46 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2.0 * r * math.asin(min(1.0, math.sqrt(a)))
 
 
+def _conflict_runs(path: list[list[float]], analyze) -> tuple[list[list[list[float]]], bool]:
+    """Where a filed route meets the closures, as _route sees it: the stretches inside a slice
+    or, if it never enters one, those carrying most of its risk near one. Each stretch runs from
+    halfway to the sample before it to halfway to the one after. Also: was it inside a slice?"""
+    rates, dts, inside = analyze(path)
+    idx = np.flatnonzero(inside)
+    is_inside = idx.size > 0
+    if not is_inside:
+        contrib = rates * dts
+        peak = float(contrib.max()) if contrib.size else 0.0
+        if peak <= 0.0:
+            return [], False
+        idx = np.flatnonzero(contrib >= 0.1 * peak)
+    runs: list[tuple[int, int]] = []
+    start = prev = int(idx[0])
+    for i in map(int, idx[1:]):
+        if i != prev + 1:
+            runs.append((start, prev))
+            start = i
+        prev = i
+    runs.append((start, prev))
+
+    def mid(a: int, b: int) -> list[float]:
+        return [
+            round((path[a][0] + path[b][0]) / 2, 4),
+            round((path[a][1] + path[b][1]) / 2, 4),
+            round((path[a][2] + path[b][2]) / 2, 1),
+            round((path[a][3] + path[b][3]) / 2, 2),
+        ]
+
+    n = len(path)
+    out = []
+    for a, b in runs:
+        seg = [mid(a - 1, a) if a > 0 else list(path[a])]
+        seg.extend(list(path[i]) for i in range(a, b + 1))
+        seg.append(mid(b, b + 1) if b + 1 < n else list(path[b]))
+        out.append(seg)
+    return out, is_inside
+
+
 def _smoothstep(s: float) -> float:
     c = max(0.0, min(1.0, s))
     return c * c * (3.0 - 2.0 * c)
@@ -720,6 +760,14 @@ def evaluate_traffic_and_economics(
         daos_status, reroute_type, reroute_note = choice.status, choice.reroute_type, choice.note
         daos_path, daos_delay_min, daos_fuel_kg = choice.path, choice.delay_min, choice.fuel_kg
         flight_risk_pc, unmitigated_pc = choice.pc, choice.unmitigated_pc
+        # Why the flight was moved: where its filed route meets the closures in force (or, if
+        # it only met the forecast ones, those)
+        conflict_paths: list[list[list[float]]] = []
+        conflict_inside = False
+        if daos_status != "CLEAR":
+            conflict_paths, conflict_inside = _conflict_runs(orig_path, _analyze_path)
+            if not conflict_paths and initial_field is not None:
+                conflict_paths, conflict_inside = _conflict_runs(orig_path, initial_field.analyze)
         if daos_status == "CLEAR":
             daos_clear_count += 1
         elif daos_status == "REROUTED":
@@ -756,6 +804,13 @@ def evaluate_traffic_and_economics(
                 daos_path_4d=daos_path,
                 max_risk_pc=round_pc(flight_risk_pc),
                 unmitigated_risk_pc=round_pc(unmitigated_pc),
+                reroute_delay_min=round(daos_delay_min, 1),
+                reroute_fuel_kg=round(daos_fuel_kg, 1),
+                reroute_cost_usd=round(
+                    daos_delay_min * DELAY_COST_USD_PER_MIN + daos_fuel_kg * FUEL_PRICE_USD_PER_KG, 0
+                ),
+                conflict_paths_4d=conflict_paths,
+                conflict_inside=conflict_inside,
             )
         )
 

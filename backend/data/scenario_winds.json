@@ -1,0 +1,92 @@
+{
+ "source": "NOAA GFS 0.25 deg, archived by the Open-Meteo Historical Forecast API",
+ "api": "https://historical-forecast-api.open-meteo.com/v1/forecast",
+ "model": "gfs_global",
+ "fetched_utc": "2026-12-12T12:36Z",
+ "scenarios": {
+  "caribbean_breakup": {
+   "event": "Starship Flight 7: liftoff 22:37 UTC, telemetry lost at T+8:27, debris over the Turks and Caicos",
+   "time_utc": "2025-01-16T22:45Z",
+   "lat": 22.45,
+   "lon": -73.8,
+   "grid_lat": 22.4341,
+   "grid_lon": -73.8281,
+   "label": "gfs-archive-2025-01-16T22:45Z",
+   "layers": [
+    ["1000hPa", 168.2, 7.27, 65.9],
+    ["850hPa", 1545.5, 2.08, 13.9],
+    ["700hPa", 3167.8, 10.24, 281.7],
+    ["500hPa", 5860.0, 18.02, 264.0],
+    ["300hPa", 9646.8, 25.67, 265.3],
+    ["250hPa", 10899.0, 24.87, 254.0],
+    ["200hPa", 12368.6, 27.68, 249.5],
+    ["100hPa", 16516.7, 25.62, 247.3],
+    ["50hPa", 20544.8, 5.33, 252.8],
+    ["10hPa", 30858.7, 9.0, 179.1]
+   ]
+  },
+  "starship_flight7": {
+   "event": "Starship Flight 7: flight termination at T+11:23, 177 s after telemetry was lost at 146 km and 21,317 km/h",
+   "time_utc": "2025-01-16T22:48Z",
+   "lat": 22.015,
+   "lon": -73.742,
+   "grid_lat": 21.9655,
+   "grid_lon": -73.7109,
+   "label": "gfs-archive-2025-01-16T22:48Z",
+   "layers": [
+    ["1000hPa", 167.2, 8.28, 62.6],
+    ["850hPa", 1547.4, 2.23, 14.4],
+    ["700hPa", 3169.8, 8.24, 285.2],
+    ["500hPa", 5865.4, 16.01, 258.2],
+    ["300hPa", 9654.2, 25.67, 268.4],
+    ["250hPa", 10906.7, 23.3, 256.8],
+    ["200hPa", 12376.7, 24.48, 244.2],
+    ["100hPa", 16527.5, 23.64, 243.4],
+    ["50hPa", 20551.7, 4.76, 248.0],
+    ["10hPa", 30869.6, 8.01, 163.0]
+   ]
+  },
+  "iberian_reentry": {
+   "event": "Long March 5B core stage pass: Spain restricted airspace over Catalonia and three other regions 08:38-09:18 UTC",
+   "time_utc": "2022-11-04T09:00Z",
+   "lat": 40.65,
+   "lon": -3.2,
+   "grid_lat": 40.5923,
+   "grid_lon": -3.1641,
+   "label": "gfs-archive-2022-11-04T09:00Z",
+   "layers": [
+    ["1000hPa", 182.0, 2.38, 345.0],
+    ["850hPa", 1526.0, 5.74, 319.0],
+    ["700hPa", 3093.0, 24.7, 320.0],
+    ["500hPa", 5725.0, 34.33, 324.0],
+    ["300hPa", 9408.1, 46.02, 330.0],
+    ["250hPa", 10624.8, 45.12, 327.0],
+    ["200hPa", 12041.9, 52.08, 324.0],
+    ["100hPa", 16312.5, 18.21, 325.0],
+    ["50hPa", 20572.4, 8.01, 287.0],
+    ["10hPa", 30724.6, 25.37, 267.0]
+   ]
+  },
+  "cape_canaveral_abort": {
+   "event": "Starship Flight 8: ground stop at Miami from 23:42 UTC (6:42 pm EST), Fort Lauderdale from 23:46",
+   "time_utc": "2025-03-06T23:42Z",
+   "lat": 28.5,
+   "lon": -79.85,
+   "grid_lat": 28.5259,
+   "grid_lon": -79.8047,
+   "label": "gfs-archive-2025-03-06T23:42Z",
+   "layers": [
+    ["1000hPa", 118.0, 10.32, 308.0],
+    ["850hPa", 1479.0, 15.23, 313.0],
+    ["700hPa", 3078.0, 25.52, 297.0],
+    ["500hPa", 5747.0, 33.85, 295.0],
+    ["300hPa", 9453.2, 57.3, 317.0],
+    ["250hPa", 10674.3, 59.24, 312.0],
+    ["200hPa", 12162.8, 46.87, 304.0],
+    ["100hPa", 16487.5, 25.96, 286.0],
+    ["50hPa", 20627.6, 3.02, 84.0],
+    ["10hPa", 30811.6, 9.69, 63.0]
+   ]
+  }
+ }
+}

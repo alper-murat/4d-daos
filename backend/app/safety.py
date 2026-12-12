@@ -134,11 +134,14 @@ def run_safety_check(ctx: PlanContext, sim: SimulationResponse) -> SafetyCheck:
     snaps = [s for s in phys.snapshots if s.time_s < 3600.0]
 
     # 1. Containment: is the independent debris inside the volumes the plan published?
-    plan_polys = {
-        (sl.time_min, sl.band_id): _local_polygon(sl.polygon_lonlat, origin_lat, origin_lon)
-        for sl in sim.hazard_slices
-        if len(sl.polygon_lonlat) >= 3
-    }
+    # A slot and band can hold several volumes (e.g. separate stretches of a reentry track)
+    parts: dict[tuple[int, str], list[Polygon]] = {}
+    for sl in sim.hazard_slices:
+        if len(sl.polygon_lonlat) >= 3:
+            parts.setdefault((sl.time_min, sl.band_id), []).append(
+                _local_polygon(sl.polygon_lonlat, origin_lat, origin_lon)
+            )
+    plan_polys = {key: shapely.union_all(polys) for key, polys in parts.items()}
     static_poly = (
         _local_polygon(sim.static_closure_polygon, origin_lat, origin_lon)
         if len(sim.static_closure_polygon) >= 3

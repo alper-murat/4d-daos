@@ -11,7 +11,7 @@ from shapely.geometry import MultiPoint, Polygon
 from shapely.ops import unary_union
 
 from .models import BandReopenInfo, HazardSlice
-from .physics import FRAME_INTERVAL_S, PhysicsRunResult, local_km_to_lonlat
+from .physics import FRAME_INTERVAL_S, PhysicsRunResult, local_km_to_lonlat, lonlat_to_local_km
 from .risk import slice_pc_per_minute
 
 
@@ -39,6 +39,7 @@ STATIC_BUFFER_KM = 55.0
 VERTICAL_WINDOW_PAD_M = 650.0
 # A (slot, band) needs at least this many fragment positions to get a hazard volume
 MIN_SLOT_POINTS = 3
+MIN_SLOT_AREA_KM2 = 10.0
 # Monte Carlo margins per band, calibrated against independent runs
 # (scripts/calibrate_mc_margin.py)
 MC_MARGIN_PATH = Path(__file__).resolve().parent.parent / "data" / "mc_margin.json"
@@ -69,6 +70,7 @@ class SlotBandPoints:
     band_index: int
     points_km: np.ndarray  # (n, 2) local East/North km, every sample in the slot
     peak_count: int  # most fragments in the band at any one instant of the slot
+    sample_ids: np.ndarray  # (n,) which instant of the slot each point was sampled at
 
 
 def swept_slot_points(physics_result: PhysicsRunResult) -> dict[tuple[int, int], SlotBandPoints]:
@@ -101,18 +103,22 @@ def swept_slot_points(physics_result: PhysicsRunResult) -> dict[tuple[int, int],
             lo = max(1.0, band.lower_m - VERTICAL_WINDOW_PAD_M)
             hi = band.upper_m + VERTICAL_WINDOW_PAD_M
             chunks: list[np.ndarray] = []
+            ids: list[np.ndarray] = []
             peak = 0
-            for x_km, y_km, alt_m in samples:
+            for i, (x_km, y_km, alt_m) in enumerate(samples):
                 m = (alt_m >= lo) & (alt_m <= hi)
                 n = int(np.count_nonzero(m))
                 if n:
                     chunks.append(np.column_stack([x_km[m], y_km[m]]))
+                    ids.append(np.full(n, i, dtype=np.int32))
                     peak = max(peak, n)
             if not chunks:
                 continue
             pts = np.vstack(chunks)
             if len(pts) >= MIN_SLOT_POINTS:
-                out[(frame.time_min, b_idx)] = SlotBandPoints(frame.time_min, b_idx, pts, peak)
+                out[(frame.time_min, b_idx)] = SlotBandPoints(
+                    frame.time_min, b_idx, pts, peak, np.concatenate(ids)
+                )
     return out
 
 
@@ -229,53 +235,125 @@ def build_4d_hazard_slices(
     return slices, static_poly_lonlat, static_area_km2
 
 
-def band_time_closures(
-    slices: list[HazardSlice],
+# Reentries: the footprint is cut into stretches of ground track this long
+TRACK_SEGMENT_KM = 150.0
+# A fragment this close to a stretch counts as over it (the static closure's buffer)
+TRACK_SEGMENT_PAD_KM = STATIC_BUFFER_KM
+
+
+def track_segment_closures(
+    physics_result: PhysicsRunResult,
     static_polygon_lonlat: list[list[float]],
-    static_area_km2: float,
+    heading_deg: float,
     static_margin_km: float,
+    uncertainty_scale: float = 1.0,
     pad_slots: int = 1,
 ) -> list[HazardSlice]:
-    """Close each band over the whole static footprint while debris passes through it.
+    """Close each stretch of a reentry's footprint, band by band, only while debris is over it.
 
-    For an uncontrolled reentry the per-slot volumes are not reproducible: the breakup
-    window spreads a few fragments along thousands of km of track, and where they are in
-    a given slot moves by hundreds of km from one Monte Carlo run to the next (a margin
-    calibrated to cover that is ~750 km). The static footprint does hold them, so a
-    reentry keeps the lateral extent of the static closure and only splits it by flight
-    level and time: each band is closed from its first to its last active slot, one slot
-    earlier and later to cover the run-to-run spread in timing. Each slot's fragment count
-    is the band's peak, spread over the footprint.
+    Per-slot volumes are not reproducible for a reentry: the breakup window spreads a few
+    fragments along thousands of km of track, and where they are in a given 2-minute slot
+    moves by hundreds of km from one Monte Carlo run to the next (a margin calibrated to
+    cover that is ~750 km). The static footprint does hold them, and so do coarser cells of
+    it: the footprint is cut across the track into TRACK_SEGMENT_KM stretches, and each
+    (band, stretch) is closed from the first to the last slot any fragment is within
+    TRACK_SEGMENT_PAD_KM of it, one slot earlier and later for the run-to-run spread in
+    timing. Adjacent closed stretches form one volume; its density is the densest
+    stretch's (peak fragments at one instant over the stretch's area), so merging never
+    dilutes it.
     """
     if len(static_polygon_lonlat) < 3:
         return []
-    out: list[HazardSlice] = []
-    for band in FL_BANDS:
-        band_slices = [sl for sl in slices if sl.band_id == band.band_id]
-        if not band_slices:
-            continue
-        first = max(0, min(sl.time_min for sl in band_slices) - 2 * pad_slots)
-        last = min(60, max(sl.time_min for sl in band_slices) + 2 * pad_slots)
-        peak = max(sl.active_fragments for sl in band_slices)
-        inside_pc, edge_pc = slice_pc_per_minute(peak, static_area_km2, band.lower_m, band.upper_m)
-        for t in range(first, last + 1, 2):
-            out.append(
-                HazardSlice(
-                    time_min=t,
-                    band_id=band.band_id,
-                    band_label=band.band_label,
-                    lower_fl=band.lower_fl,
-                    upper_fl=band.upper_fl,
-                    lower_m=band.lower_m,
-                    upper_m=band.upper_m,
-                    polygon_lonlat=static_polygon_lonlat,
-                    area_km2=static_area_km2,
-                    active_fragments=peak,
-                    peak_risk_pc=inside_pc,
-                    boundary_risk_pc=edge_pc,
-                    conformal_margin_km=round(static_margin_km, 2),
-                )
+    origin_lat, origin_lon = physics_result.origin_lat, physics_result.origin_lon
+    ring = np.asarray(static_polygon_lonlat, dtype=np.float64)
+    sx, sy = lonlat_to_local_km(ring[:, 0], ring[:, 1], origin_lat, origin_lon)
+    footprint = Polygon(np.column_stack([sx, sy])).buffer(0)
+    h = math.radians(heading_deg)
+    ux, uy = math.sin(h), math.cos(h)
+    along = sx * ux + sy * uy
+    a_min = float(along.min())
+    n_seg = max(1, int(math.ceil((float(along.max()) - a_min) / TRACK_SEGMENT_KM)))
+    pad_km = TRACK_SEGMENT_PAD_KM * uncertainty_scale
+
+    def stretch(k0: int, k1: int) -> Polygon:
+        a0 = a_min + k0 * TRACK_SEGMENT_KM
+        a1 = a_min + (k1 + 1) * TRACK_SEGMENT_KM
+        w = 1.0e4  # far wider than any footprint
+        return footprint.intersection(
+            Polygon(
+                [
+                    (a0 * ux + w * uy, a0 * uy - w * ux),
+                    (a1 * ux + w * uy, a1 * uy - w * ux),
+                    (a1 * ux - w * uy, a1 * uy + w * ux),
+                    (a0 * ux - w * uy, a0 * uy + w * ux),
+                ]
             )
+        )
+
+    seg_area = [max(MIN_SLOT_AREA_KM2, float(stretch(k, k).area)) for k in range(n_seg)]
+
+    # (band, stretch) -> active slots and the peak fragments over it at one instant
+    first: dict[tuple[int, int], int] = {}
+    last: dict[tuple[int, int], int] = {}
+    peak: dict[tuple[int, int], int] = {}
+    for (t, b_idx), slot in swept_slot_points(physics_result).items():
+        a = slot.points_km[:, 0] * ux + slot.points_km[:, 1] * uy
+        k_lo = np.floor((a - pad_km - a_min) / TRACK_SEGMENT_KM).astype(np.int64)
+        k_hi = np.floor((a + pad_km - a_min) / TRACK_SEGMENT_KM).astype(np.int64)
+        for k in range(max(0, int(k_lo.min())), min(n_seg - 1, int(k_hi.max())) + 1):
+            over = (k_lo <= k) & (k_hi >= k)
+            if not np.any(over):
+                continue
+            key = (b_idx, k)
+            first[key] = min(first.get(key, t), t)
+            last[key] = max(last.get(key, t), t)
+            at_once = int(np.bincount(slot.sample_ids[over]).max())
+            peak[key] = max(peak.get(key, 0), at_once)
+
+    out: list[HazardSlice] = []
+    for b_idx, band in enumerate(FL_BANDS):
+        keys = [key for key in first if key[0] == b_idx]
+        for t in range(0, 61, 2):
+            active = sorted(
+                k
+                for (_, k) in keys
+                if first[(b_idx, k)] - 2 * pad_slots <= t <= last[(b_idx, k)] + 2 * pad_slots
+            )
+            groups: list[list[int]] = []
+            for k in active:
+                if groups and k == groups[-1][-1] + 1:
+                    groups[-1].append(k)
+                else:
+                    groups.append([k])
+            for g in groups:
+                poly = stretch(g[0], g[-1])
+                if poly.is_empty:
+                    continue
+                if poly.geom_type != "Polygon":
+                    poly = max(poly.geoms, key=lambda p: p.area)
+                area_km2 = float(poly.area)
+                density = max(peak[(b_idx, k)] / seg_area[k] for k in g)
+                count = max(1, int(math.ceil(density * area_km2)))
+                inside_pc, edge_pc = slice_pc_per_minute(count, area_km2, band.lower_m, band.upper_m)
+                out.append(
+                    HazardSlice(
+                        time_min=t,
+                        band_id=band.band_id,
+                        band_label=band.band_label,
+                        lower_fl=band.lower_fl,
+                        upper_fl=band.upper_fl,
+                        lower_m=band.lower_m,
+                        upper_m=band.upper_m,
+                        polygon_lonlat=polygon_local_km_to_lonlat(
+                            poly, origin_lat, origin_lon, max_vertices=36
+                        ),
+                        area_km2=round(area_km2, 1),
+                        active_fragments=count,
+                        peak_risk_pc=inside_pc,
+                        boundary_risk_pc=edge_pc,
+                        conformal_margin_km=round(static_margin_km, 2),
+                    )
+                )
     out.sort(key=lambda sl: (sl.time_min, BAND_INDEX[sl.band_id]))
     return out
 
@@ -327,7 +405,6 @@ def static_polygon_from_slices(
     """Derive a conservative conventional static closure enclosing all predicted 4D slices."""
     if not slices:
         return [], 0.0
-    from .physics import lonlat_to_local_km
 
     polys: list[Polygon] = []
     for sl in slices:

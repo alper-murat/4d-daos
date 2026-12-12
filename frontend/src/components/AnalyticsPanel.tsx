@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { ChevronRight, FileText, PanelRightClose, Video, X } from "lucide-react";
 import type { BandReopenInfo, FlightPathResult, PlanSafety, SafetyCheck, SimulationResponse } from "../types";
+import { closedSeries, SLOT_MIN } from "../closure";
 
 export interface SafetyState {
   check: SafetyCheck | null;
@@ -113,6 +114,156 @@ const SafetyCheckTable: React.FC<{ check: SafetyCheck; riskLabel: string }> = ({
         (target {check.containment_target_pct}%). New run: {check.check_fragments.toLocaleString()} fragments, new
         seed, sampled every {check.sample_interval_s} s.
       </p>
+    </div>
+  );
+};
+
+/** Share of the static closure's volume the 4D plan closes, slot by slot. Its mean is 100% minus the headline. */
+const ClosedOverHourChart: React.FC<{ sim: SimulationResponse; currentTimeMin: number }> = ({
+  sim,
+  currentTimeMin,
+}) => {
+  const series = useMemo(() => closedSeries(sim), [sim]);
+  const [hover, setHover] = useState<number | null>(null);
+  const width = 280;
+  const height = 104;
+  const padL = 30;
+  const padR = 6;
+  const padT = 14;
+  const padB = 14;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+  const x = (min: number) => padL + (min / 60) * plotW;
+  const y = (share: number) => padT + (1 - Math.min(1, share)) * plotH;
+
+  // Each slot is closed for its whole 2 minutes, so draw steps rather than a slope between slots
+  let line = "";
+  for (const p of series) {
+    line += `${line ? "L" : "M"}${x(p.min).toFixed(1)},${y(p.share).toFixed(1)}H${x(p.min + SLOT_MIN).toFixed(1)}`;
+  }
+  const area = `${line}V${y(0)}H${x(0)}Z`;
+  const peak = series.reduce((best, p) => (p.share > best.share ? p : best), series[0]);
+  const meanPct = Math.round((100 * series.reduce((acc, p) => acc + p.share, 0)) / series.length);
+  const playX = x(Math.min(60, Math.max(0, currentTimeMin)));
+  const hovered = hover === null ? null : series[hover];
+
+  const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    const min = (((e.clientX - box.left) / box.width) * width - padL) / plotW * 60;
+    setHover(Math.max(0, Math.min(series.length - 1, Math.floor(min / SLOT_MIN))));
+  };
+
+  return (
+    <div className="closed-chart">
+      <svg
+        width="100%"
+        viewBox={`0 0 ${width} ${height}`}
+        style={{ display: "block" }}
+        role="img"
+        aria-label={`The 4D plan closes on average ${meanPct}% of the static closure's airspace, at most ${Math.round(
+          peak.share * 100
+        )}% at T+${peak.min} min. The static closure is 100% for the whole hour.`}
+        onPointerMove={onMove}
+        onPointerLeave={() => setHover(null)}
+      >
+        {[0, 0.5].map((v) => (
+          <g key={v}>
+            <line x1={padL} x2={width - padR} y1={y(v)} y2={y(v)} stroke="rgba(255,255,255,0.08)" strokeWidth={1} />
+            <text x={padL - 4} y={y(v) + 3} textAnchor="end" fill="#6e6e78" fontSize="8.5" fontFamily="var(--font-mono)">
+              {v * 100}%
+            </text>
+          </g>
+        ))}
+        <text x={padL - 4} y={y(1) + 3} textAnchor="end" fill="#6e6e78" fontSize="8.5" fontFamily="var(--font-mono)">
+          100%
+        </text>
+        {[0, 15, 30, 45, 60].map((tick) => (
+          <text
+            key={tick}
+            x={x(tick)}
+            y={height - 2}
+            textAnchor={tick === 0 ? "start" : tick === 60 ? "end" : "middle"}
+            fill="#6e6e78"
+            fontSize="8.5"
+            fontFamily="var(--font-mono)"
+          >
+            {tick}
+          </text>
+        ))}
+
+        <path d={area} fill="#338ced" fillOpacity={0.14} />
+        {/* The static closure: every level, the whole hour */}
+        <line
+          x1={padL}
+          x2={width - padR}
+          y1={y(1)}
+          y2={y(1)}
+          stroke="#a0a0a8"
+          strokeWidth={1.5}
+          strokeDasharray="6 4"
+        />
+        <path d={line} fill="none" stroke="#338ced" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+
+        <line x1={playX} y1={padT - 4} x2={playX} y2={y(0)} stroke="#ececee" strokeWidth={1.25} />
+        {hovered && (
+          <line
+            x1={x(hovered.min + SLOT_MIN / 2)}
+            x2={x(hovered.min + SLOT_MIN / 2)}
+            y1={padT - 4}
+            y2={y(0)}
+            stroke="rgba(255,255,255,0.35)"
+            strokeWidth={1}
+          />
+        )}
+      </svg>
+      {hovered && (
+        <div
+          className="chart-tip"
+          style={{ left: `${Math.min(80, Math.max(20, (x(hovered.min + SLOT_MIN / 2) / width) * 100))}%` }}
+          aria-hidden="true"
+        >
+          <div className="muted">
+            T+{hovered.min}–{hovered.min + SLOT_MIN} min
+          </div>
+          <div>
+            <span className="key" style={{ background: "#338ced" }} />
+            <strong className="mono">{Math.round(hovered.share * 100)}%</strong> <span className="muted">4D plan</span>
+          </div>
+          <div>
+            <span className="key dashed" />
+            <strong className="mono">100%</strong> <span className="muted">static</span>
+          </div>
+        </div>
+      )}
+      <div className="chart-legend">
+        <span>
+          <span className="key" style={{ background: "#338ced" }} />
+          4D plan <span className="mono">avg {meanPct}% · peak {Math.round(peak.share * 100)}%</span>
+        </span>
+        <span>
+          <span className="key dashed" />
+          Static closure <span className="mono">100%</span>
+        </span>
+      </div>
+      <table className="sr-only">
+        <caption>Share of the static closure's airspace closed by the 4D plan</caption>
+        <thead>
+          <tr>
+            <th>Minutes</th>
+            <th>4D plan</th>
+          </tr>
+        </thead>
+        <tbody>
+          {series.map((p) => (
+            <tr key={p.min}>
+              <td>
+                {p.min}–{p.min + SLOT_MIN}
+              </td>
+              <td>{Math.round(p.share * 100)}%</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 };
@@ -310,6 +461,16 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
             </dd>
           </dl>
           <p className="note">{selectedFlight.reroute_note}</p>
+        </section>
+      )}
+
+      {sim && (
+        <section className="panel-section">
+          <div className="section-label">
+            <span>Airspace closed</span>
+            <span className="muted">share of static</span>
+          </div>
+          <ClosedOverHourChart sim={sim} currentTimeMin={currentTimeMin} />
         </section>
       )}
 

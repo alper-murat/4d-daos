@@ -701,7 +701,7 @@ def test_reentry_window_widens_the_hazard_along_track_and_in_time() -> None:
     assert last(far) > last(seen)
     seeds = {f.callsign: f for f in SCENARIOS["iberian_reentry"].flights}
     for d in (seen, near, far):
-        assert d["economics"]["volume_hours_saved_pct"] > 35.0
+        assert d["economics"]["volume_hours_saved_pct"] > 60.0
         # The only flights left above target were already airborne when the plan was made
         w = d["reentry_window"]
         plan_lead = w["lead_min"] - w["half_width_min"]
@@ -821,12 +821,22 @@ def test_safety_check_catches_a_plan_built_without_a_margin(monkeypatch) -> None
     assert dyn["flights_over_target"] > 0 and dyn["max_pc"] >= c["risk_threshold_pc"]
 
 
-def test_reentry_closes_the_static_footprint_by_band_and_time() -> None:
+def test_reentry_closes_only_the_stretches_of_the_footprint_debris_is_crossing() -> None:
+    from shapely.geometry import Polygon
+
     sim = client.post("/api/simulate", json={"scenario_id": "iberian_reentry"}).json()
-    for band in FL_BANDS:
-        times = sorted(sl["time_min"] for sl in sim["hazard_slices"] if sl["band_id"] == band.band_id)
-        assert times == list(range(times[0], times[-1] + 1, 2))  # one closed stretch per band
-    assert all(sl["polygon_lonlat"] == sim["static_closure_polygon"] for sl in sim["hazard_slices"])
+    static = Polygon(sim["static_closure_polygon"]).buffer(0.01)
+    static_km2 = sim["economics"]["static_area_km2"]
+    closed: dict[tuple[int, str], float] = {}
+    for sl in sim["hazard_slices"]:
+        # Every closure is a piece of the static footprint, never wider
+        assert Polygon(sl["polygon_lonlat"]).difference(static).area < 1e-9
+        key = (sl["time_min"], sl["band_id"])
+        closed[key] = closed.get(key, 0.0) + sl["area_km2"]
+    assert max(closed.values()) <= static_km2 * 1.001
+    # As debris falls along the track, stretches behind it reopen
+    assert min(closed.values()) < 0.25 * static_km2
+    assert sim["economics"]["volume_hours_saved_pct"] > 60.0
     # Upper bands clear first, and each band reopens before the hour is out
     reopen = [b["reopen_min"] for b in sim["band_reopen_schedule"]]
     assert reopen == sorted(reopen) and reopen[-1] < 60

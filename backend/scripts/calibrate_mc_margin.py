@@ -14,7 +14,8 @@ the other half measures coverage.
 Launch breakups only. For a reentry the same calibration gives ~750 km per band: window-
 spread debris in controlled airspace is too sparse for per-slot volumes to be reproducible
 (the 95th-percentile edge shift is still ~340 km at 9,600 fragments), so reentries close
-the static footprint by band and time instead (airspace.band_time_closures). Set
+stretches of the static footprint by band and time instead
+(airspace.track_segment_closures). Set
 CALIBRATE_REENTRY = True to reproduce that number.
 
 Run: backend/.venv/bin/python backend/scripts/calibrate_mc_margin.py  (~1 min)

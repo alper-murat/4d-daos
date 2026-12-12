@@ -228,8 +228,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 </div>
               )}
               <p className="note">
-                Reentry debris is too scattered to split sideways, so each flight-level band closes across the whole
-                footprint, only while debris passes through it.
+                Reentry debris is too scattered to split sideways, so the footprint is cut into 150 km stretches
+                along the track. Each stretch closes, band by band, only while debris is crossing it.
               </p>
             </section>
           )}

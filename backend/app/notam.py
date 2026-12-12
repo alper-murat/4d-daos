@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from shapely.affinity import translate
 from shapely.geometry import Polygon, box
 
+from .airspace import TRACK_SEGMENT_KM
 from .models import NotamResponse, SafetyCheck, SimulationResponse
 from .safety import notam_lines
 
@@ -85,8 +86,9 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
     m = sim.engine_metrics
     if sim.reentry_window is not None:
         buffer_line = (
-            f"   LATERAL EXTENT: WHOLE DEBRIS FOOTPRINT +/-{m.conformal_margin_km:.1f} KM, "
-            "EACH BAND CLOSED ONLY WHILE DEBRIS PASSES (REENTRY DEBRIS TOO SPARSE TO SPLIT LATERALLY)."
+            f"   LATERAL EXTENT: DEBRIS FOOTPRINT +/-{m.conformal_margin_km:.1f} KM, CUT INTO "
+            f"{TRACK_SEGMENT_KM:.0f} KM STRETCHES ALONG TRACK. EACH STRETCH CLOSED PER BAND ONLY WHILE "
+            "DEBRIS CROSSES IT (REENTRY DEBRIS TOO SPARSE TO SPLIT ACROSS TRACK)."
         )
     else:
         engine = "SURROGATE" if m.engine_used == "surrogate" else "MONTE CARLO"

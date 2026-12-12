@@ -1,6 +1,7 @@
 import React from "react";
 import { Pause, Play, RotateCcw } from "lucide-react";
 import type { SimulationResponse } from "../types";
+import { closedShareAt, snapToSlot } from "../closure";
 
 interface PlaybackBarProps {
   currentTimeMin: number;
@@ -23,10 +24,8 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   onSeek,
   onChangeSpeed,
 }) => {
-  const snappedMin = Math.max(0, Math.min(60, Math.floor(currentTimeMin / 2) * 2));
-  const activeSlices = (sim?.hazard_slices ?? []).filter((s) => s.time_min === snappedMin);
-  // Bands are stacked, so their areas don't add up: compare the widest one with the static closure
-  const currentAreaKm2 = activeSlices.reduce((acc, s) => Math.max(acc, s.area_km2), 0);
+  const snappedMin = snapToSlot(currentTimeMin);
+  const closedNowPct = sim ? Math.round(closedShareAt(sim, snappedMin) * 100) : null;
   const currentFrags =
     sim?.debris_frames.find((f) => f.time_min === snappedMin)?.points.length ?? 0;
 
@@ -126,14 +125,15 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
           fontSize: 10.5,
         }}
       >
-        <div title="Widest flight-level band closed at this moment. The static closure covers every band for the whole hour.">
-          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>Widest band now</div>
+        <div title="Airspace the 4D plan closes in this 2-minute slot, every flight-level band added up, as a share of the static closure (surface to FL450, all hour).">
+          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>Closed now</div>
           <div className="mono" style={{ fontWeight: 600, color: "var(--text-primary)" }}>
-            {Math.round(currentAreaKm2).toLocaleString()} km²
+            {closedNowPct === null ? "--" : `${closedNowPct}%`}
+            <span style={{ fontWeight: 400, color: "var(--text-muted)" }}> of static</span>
           </div>
         </div>
         <div>
-          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>Static area</div>
+          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>Static closure</div>
           <div className="mono" style={{ fontWeight: 600, color: "var(--text-secondary)" }}>
             {sim ? `${Math.round(sim.economics.static_area_km2).toLocaleString()} km²` : "--"}
           </div>

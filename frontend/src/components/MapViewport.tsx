@@ -36,6 +36,7 @@ import {
   METEOR_ICON_MAPPING,
   type MeteorFragment,
 } from "../utils/meteorGraphics";
+import { slicesByBand } from "../closure";
 import type {
   ConjunctionAlert,
   FlightPathResult,
@@ -283,6 +284,42 @@ function closeRing3D(poly: number[][], z: number): [number, number, number][] {
     ring.push([first[0], first[1], z]);
   }
   return ring;
+}
+
+/** Split a lon/lat ring into dashes (deck.gl's PathLayer has no dash without extensions). */
+function dashedRing3D(poly: number[][], z: number, dashKm = 22, gapKm = 14): [number, number, number][][] {
+  const ring = closeRing3D(poly, z);
+  const dashes: [number, number, number][][] = [];
+  let current: [number, number, number][] = [];
+  let drawing = true;
+  let left = dashKm;
+  for (let i = 0; i < ring.length - 1; i++) {
+    let [lon0, lat0] = ring[i];
+    const [lon1, lat1] = ring[i + 1];
+    const kx = 111.32 * Math.cos((((lat0 + lat1) / 2) * Math.PI) / 180);
+    let segKm = Math.hypot((lon1 - lon0) * kx, (lat1 - lat0) * 110.57);
+    if (drawing && current.length === 0) current.push([lon0, lat0, z]);
+    while (segKm > left) {
+      const f = left / segKm;
+      lon0 += (lon1 - lon0) * f;
+      lat0 += (lat1 - lat0) * f;
+      segKm -= left;
+      if (drawing) {
+        current.push([lon0, lat0, z]);
+        dashes.push(current);
+        current = [];
+        left = gapKm;
+      } else {
+        current = [[lon0, lat0, z]];
+        left = dashKm;
+      }
+      drawing = !drawing;
+    }
+    left -= segKm;
+    if (drawing) current.push([lon1, lat1, z]);
+  }
+  if (current.length >= 2) dashes.push(current);
+  return dashes;
 }
 
 function applyProjectionAndAtmosphere(
@@ -1046,28 +1083,89 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       );
     }
 
+    // 1b. In the dynamic view, outline what the static closure would have shut, for scale
+    if (viewMode === "daos" && sim.static_closure_polygon.length >= 3) {
+      const staticPoly = sim.static_closure_polygon;
+      // Label the outline on its left-hand edge, ~300 km down track: on screen, clear of the breakup callout
+      const h = (sim.scenario.heading_deg * Math.PI) / 180;
+      const cosB = Math.max(0.2, Math.cos((sim.scenario.breakup_lat * Math.PI) / 180));
+      const targetKm = [300 * Math.sin(h) - 2000 * Math.cos(h), 300 * Math.cos(h) + 2000 * Math.sin(h)];
+      const target = [
+        sim.scenario.breakup_lon + targetKm[0] / (111.32 * cosB),
+        sim.scenario.breakup_lat + targetKm[1] / 110.57,
+      ];
+      let north = staticPoly[0];
+      let bestKm = Infinity;
+      for (const p of staticPoly) {
+        const km = Math.hypot((p[0] - target[0]) * 111.32 * cosB, (p[1] - target[1]) * 110.57);
+        if (km < bestKm) {
+          bestKm = km;
+          north = p;
+        }
+      }
+      // Dashes about 10 px long whatever the zoom (Web Mercator metres per pixel at this latitude)
+      const kmPerPx = Math.max(0.3, (156.543 * Math.cos((north[1] * Math.PI) / 180)) / Math.pow(2, mapZoom));
+      layers.push(
+        new PolygonLayer<{ polygon: number[][] }>({
+          id: "static-closure-ghost",
+          data: [{ polygon: staticPoly }],
+          pickable: false,
+          stroked: false,
+          getPolygon: (d) => d.polygon.map(([lon, lat]) => [lon, lat, 100]),
+          getFillColor: [239, 68, 68, 16],
+        }),
+        new PathLayer<[number, number, number][]>({
+          id: "static-closure-outline",
+          data: dashedRing3D(staticPoly, 120, 10 * kmPerPx, 6 * kmPerPx),
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [248, 113, 113, 230],
+          getWidth: 2,
+        }),
+        new TextLayer<{ position: [number, number, number]; text: string }>({
+          id: "static-closure-outline-label",
+          // deck.gl's default font atlas is ASCII only
+          data: [
+            {
+              position: [north[0], north[1], 120],
+              text: `Static closure: ${Math.round(sim.economics.static_area_km2).toLocaleString("en-US")} sq km, every level, all hour`,
+            },
+          ],
+          pickable: false,
+          getPosition: (d) => d.position,
+          getText: (d) => d.text,
+          getSize: 11,
+          getColor: [252, 165, 165, 235],
+          getTextAnchor: "middle",
+          getAlignmentBaseline: "bottom",
+          getPixelOffset: [0, -6],
+          fontFamily: "Inter, system-ui, sans-serif",
+          background: true,
+          getBackgroundColor: [17, 18, 21, 215],
+          getBorderColor: [248, 113, 113, 140],
+          getBorderWidth: 1,
+          backgroundPadding: [5, 3],
+        })
+      );
+    }
+
     // 2. 4D-DAOS Stratified Volumetric Shells, Dual Conformal Envelopes & 8-Octant Ribs
     if (viewMode === "daos" || viewMode === "compare") {
-      const sliceMap = new Map<string, HazardSlice>();
-      for (const sl of sim.hazard_slices) {
-        if (sl.time_min === frameTimeDiscrete && sl.polygon_lonlat.length >= 3) {
-          sliceMap.set(sl.band_id, sl);
-        }
-      }
+      // A band can close several stretches at once, so keep every piece
+      const byBand = slicesByBand(sim.hazard_slices.filter((sl) => sl.time_min === frameTimeDiscrete));
       for (const heldId of heldBandIds) {
-        if (!sliceMap.has(heldId)) {
-          const candidates = sim.hazard_slices.filter(
-            (sl) =>
-              sl.band_id === heldId &&
-              sl.time_min <= frameTimeDiscrete &&
-              sl.polygon_lonlat.length >= 3
-          );
-          if (candidates.length > 0) {
-            sliceMap.set(heldId, candidates[candidates.length - 1]);
-          }
+        if (byBand.has(heldId)) continue;
+        // Held past its reopening: keep showing the band's last closed pieces
+        const earlier = sim.hazard_slices.filter(
+          (sl) => sl.band_id === heldId && sl.time_min <= frameTimeDiscrete && sl.polygon_lonlat.length >= 3
+        );
+        if (earlier.length > 0) {
+          const lastMin = earlier[earlier.length - 1].time_min;
+          byBand.set(heldId, earlier.filter((sl) => sl.time_min === lastMin));
         }
       }
-      const activeSlices = Array.from(sliceMap.values());
+      const activeSlices = Array.from(byBand.values()).flat();
 
       const contourRings: {
         path: [number, number, number][];
@@ -1839,8 +1937,12 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
     const ladderLeaders: [number, number, number][][] = [];
     if (viewMode !== "static" && !isGlobeMode) {
-      const activeForLabels = sim.hazard_slices
-        .filter((sl) => sl.time_min === frameTimeDiscrete && sl.polygon_lonlat.length >= 3)
+      // One label per band: of a band's pieces, the one reaching furthest east (nearest the ladder)
+      const eastmost = (sl: HazardSlice) => Math.max(...sl.polygon_lonlat.map(([lo]) => lo));
+      const activeForLabels = Array.from(
+        slicesByBand(sim.hazard_slices.filter((sl) => sl.time_min === frameTimeDiscrete)).values()
+      )
+        .map((pieces) => pieces.reduce((best, sl) => (eastmost(sl) > eastmost(best) ? sl : best)))
         .sort((a, b) => b.upper_m - a.upper_m);
 
       if (activeForLabels.length > 0) {

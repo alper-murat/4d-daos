@@ -15,9 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .airspace import (
     STATIC_BUFFER_KM,
-    band_time_closures,
     build_4d_hazard_slices,
     mc_margins,
+    track_segment_closures,
     compute_band_reopen_schedule,
     risk_threshold_margin_multiplier,
 )
@@ -246,14 +246,17 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
             release_window_min=reentry_window.half_width_min if reentry_window else 0.0,
         )
         if is_reentry:
-            # Too sparse to split laterally: close the static footprint by band and time
-            slot_slices, static_poly, static_area_km2 = build_4d_hazard_slices(
+            # Too sparse for per-slot volumes: close stretches of the static footprint,
+            # band by band, while debris is over them
+            _, static_poly, static_area_km2 = build_4d_hazard_slices(
                 phys,
                 uncertainty_scale=u_eff,
                 risk_threshold_pc=req.risk_threshold_pc,
             )
             margin_km = round(STATIC_BUFFER_KM * u_eff, 2)
-            slices = band_time_closures(slot_slices, static_poly, static_area_km2, margin_km)
+            slices = track_segment_closures(
+                phys, static_poly, scenario.summary.heading_deg, margin_km, uncertainty_scale=u_eff
+            )
             mc_coverage_pct = None
         else:
             # Margins calibrated against independent runs (scripts/calibrate_mc_margin.py)

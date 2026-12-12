@@ -44,16 +44,15 @@ export const VerticalProfilePanel: React.FC<VerticalProfilePanelProps> = ({
     };
 
     const activeSlices = sim.hazard_slices.filter((s) => s.time_min === snappedMin);
+    // A band can close several stretches of track at once: one span per piece
     const bandIntervals = BANDS.map((b) => {
-      const sl = activeSlices.find((s) => s.band_id === b.id);
-      if (!sl || sl.polygon_lonlat.length === 0) return { ...b, active: false, dMin: 0, dMax: 0 };
-      const drs = sl.polygon_lonlat.map(([lo, la]) => project(lo, la).downrange);
-      return {
-        ...b,
-        active: true,
-        dMin: Math.min(...drs),
-        dMax: Math.max(...drs),
-      };
+      const spans = activeSlices
+        .filter((s) => s.band_id === b.id && s.polygon_lonlat.length > 0)
+        .map((sl) => {
+          const drs = sl.polygon_lonlat.map(([lo, la]) => project(lo, la).downrange);
+          return { dMin: Math.min(...drs), dMax: Math.max(...drs) };
+        });
+      return { ...b, active: spans.length > 0, spans };
     });
 
     const frame =
@@ -143,8 +142,6 @@ export const VerticalProfilePanel: React.FC<VerticalProfilePanelProps> = ({
           const yTop = toY(b.hi);
           const yBot = toY(b.lo);
           const laneH = Math.max(2, yBot - yTop);
-          const x1 = toX(b.dMin);
-          const x2 = toX(b.dMax);
           return (
             <g key={b.id}>
               <rect
@@ -156,20 +153,27 @@ export const VerticalProfilePanel: React.FC<VerticalProfilePanelProps> = ({
                 stroke="rgba(148, 163, 184, 0.14)"
                 strokeWidth={0.6}
               />
-              {b.active && x2 > x1 && (
-                <rect
-                  x={x1}
-                  y={yTop + 1}
-                  width={Math.max(4, x2 - x1)}
-                  height={Math.max(2, laneH - 2)}
-                  rx={3}
-                  fill={b.color}
-                  fillOpacity={0.28}
-                  stroke={b.color}
-                  strokeOpacity={0.8}
-                  strokeWidth={1}
-                />
-              )}
+              {b.spans.map(({ dMin, dMax }) => {
+                const x1 = toX(dMin);
+                const x2 = toX(dMax);
+                return (
+                  x2 > x1 && (
+                    <rect
+                      key={dMin}
+                      x={x1}
+                      y={yTop + 1}
+                      width={Math.max(4, x2 - x1)}
+                      height={Math.max(2, laneH - 2)}
+                      rx={3}
+                      fill={b.color}
+                      fillOpacity={0.28}
+                      stroke={b.color}
+                      strokeOpacity={0.8}
+                      strokeWidth={1}
+                    />
+                  )
+                );
+              })}
               <text
                 x={padL - 5}
                 y={yTop + laneH / 2 + 3}

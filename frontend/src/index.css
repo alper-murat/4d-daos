@@ -1415,3 +1415,53 @@ input[type="range"]::-moz-range-thumb {
     padding: 0 10px;
   }
 }
+
+/* Airspace closed over the hour */
+.closed-chart {
+  position: relative;
+}
+.chart-tip {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  pointer-events: none;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--bg-active);
+  border: 1px solid var(--border-strong);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.chart-legend .mono {
+  color: var(--text-muted);
+}
+.chart-tip .key,
+.chart-legend .key {
+  display: inline-block;
+  width: 10px;
+  height: 2px;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.chart-tip .key.dashed,
+.chart-legend .key.dashed {
+  background: repeating-linear-gradient(90deg, #a0a0a8 0 3px, transparent 3px 5px);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

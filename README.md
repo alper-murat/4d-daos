@@ -48,6 +48,7 @@ flowchart LR
    - A reroute, speed change, hold or ground hold is accepted only if its computed `Pc` stays below the target (`10⁻⁷` default, configurable `10⁻⁶`–`10⁻⁸`). Flights that no option can protect are flagged for tactical ATC action, never capped or hidden. In the Caribbean scenario that is DAL1790 (BAW2156 too at `10⁻⁸`): both depart Providenciales, under debris that stays past the hour, and the longest ground hold tried is 45 min.
    - Debris clears from the top down. After a launch breakup FL360–FL450 drops under 10% of its peak by `T+26–28`, the surface band only by `T+52`. Launch fragments come from the NASA breakup model, whose lightest pieces drift for the whole hour, so a few stay in every band and the bands do not reopen within the hour: the plan saves airspace by shrinking the volumes. Reentry bands reopen from the top down (Iberia: `T+22` to `T+36`).
    - Each 4D volume holds its band for its whole 2-minute slot: it is the convex hull of where the debris is from `t` to `t+2 min` (sampled every 10 s), plus the margin. A volume drawn around the debris at `t` alone missed ~15% of fast reentry debris before the slot was over.
+   - **Space-time view (`T`)**: height becomes time, `T+0` on the map and `T+60` at the top. The static closure is one block standing all hour; the 4D plan is a stack of 2-minute slabs for one band (by default the one most flights cruise in; chips switch bands) that narrows, and stops where the band reopens. Each flight is a line through time: a reroute bends round the stack, a ground hold stands as a pillar at the gate, and red marks where its filed route would have met a closure. A plane sweeps up with the clock.
 
 2. **Uncontrolled Reentries: Planning Against a Reentry Window**
    - Launch anomalies (Caribbean, Cape Canaveral, dropped pins) break up at a known time and place, seen by telemetry. An object decaying from orbit does not: its reentry time is only predicted, to about **±20% of the time remaining** (the usual rule of thumb), and at ~7.3 km/s ground speed every minute of uncertainty is ~440 km of ground track.
@@ -228,6 +229,7 @@ cd frontend && npm run build
 | `1` / `2` / `3` | Dynamic / static / compare view |
 | `Space` | Play or pause |
 | `H` | Side-on view |
+| `T` | Space-time view: height is time |
 | `G` | Globe |
 | `S` | Satellites and tracked debris |
 | `A` | Require controller approval before a band reopens |

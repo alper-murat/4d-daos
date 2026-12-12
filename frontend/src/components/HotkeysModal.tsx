@@ -9,6 +9,7 @@ const SHORTCUTS: [string, string][] = [
   ["1 / 2 / 3", "Dynamic / static / compare"],
   ["Space", "Play or pause"],
   ["H", "Side-on view"],
+  ["T", "Space-time view: height is time"],
   ["G", "Globe"],
   ["S", "Satellites and debris"],
   ["A", "Controller approval for reopening"],

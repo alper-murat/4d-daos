@@ -59,6 +59,7 @@ import { footprintFrame } from "../utils/footprintFx";
 import { dashRing, hazardArea } from "../utils/hazardArea";
 import { windFlowFrame, type WindStreak } from "../utils/windFlow";
 import { reentryWindowFrame } from "../utils/reentryWindowFx";
+import { BAND_RGB, closedShare, lonLatAt, nowPlane, spaceTimeData, staticLabelAt, type Pos as StPos, type Slab, type StFlight } from "../utils/spaceTime";
 import { conflictLines, decisionFrame, decisionTag, type ConflictSeg, type FiledGhost } from "../utils/rerouteFx";
 import { SENSOR_INFO, sensorFrame, type SensorFan, type SensorPath, type SensorSite } from "../utils/sensorFx";
 import { fmtMiss, fmtSimTime, nearMissKept, nearMissPlanText } from "../utils/nearMiss";
@@ -519,6 +520,9 @@ interface MapViewportProps {
   ascentSec?: number | null;
   /** Which tracking sensors hold the vehicle (Controls); drawn with their links on the map */
   sensors?: SensorLocks;
+  /** The space-time view: height is time (utils/spaceTime.ts), for one band or "all" */
+  spaceTime?: boolean;
+  spaceTimeBand?: string;
 }
 
 /** A near-miss is played from this long before it to this long after (sim minutes) */
@@ -682,6 +686,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   onFocusNearMiss,
   ascentSec = null,
   sensors,
+  spaceTime = false,
+  spaceTimeBand = "all",
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -697,6 +703,14 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   const onStopFollowRef = useRef<() => void>(onStopFollowFlight);
   const isOrbitDraggingRef = useRef<boolean>(false);
   const isGlobeRef = useRef<boolean>(false);
+  // The space-time view frames long reentry tracks below the globe switch (zoom 3.7), so the
+  // switch waits lower while the view is on, and until the camera has climbed back out of it
+  const spaceTimeRef = useRef<boolean>(spaceTime);
+  const lowGlobeRef = useRef<boolean>(spaceTime);
+  useEffect(() => {
+    spaceTimeRef.current = spaceTime;
+    if (spaceTime) lowGlobeRef.current = true;
+  }, [spaceTime]);
   const [hoverInfo, setHoverInfo] = useState<HoverInfo | null>(null);
   // A new plan: whatever was hovered may be gone, and the mouse may not move to clear it
   useEffect(() => setHoverInfo(null), [sim]);
@@ -802,7 +816,10 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       const c = map.getCenter();
       setMapZoom(Number(z.toFixed(2)));
       setMapCenter([Number(c.lng.toFixed(2)), Number(c.lat.toFixed(2))]);
-      if (!isGlobeRef.current && z <= 3.7) {
+      if (lowGlobeRef.current && !spaceTimeRef.current && z >= 4.2) lowGlobeRef.current = false;
+      const globeIn = lowGlobeRef.current ? 2.9 : 3.7;
+      const globeOut = lowGlobeRef.current ? 3.3 : 4.2;
+      if (!isGlobeRef.current && z <= globeIn) {
         isGlobeRef.current = true;
         setIsGlobeMode(true);
         onGlobeModeChangeRef.current(true);
@@ -812,7 +829,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           mapThemeRef.current,
           terrainExagRef.current
         );
-      } else if (isGlobeRef.current && z >= 4.2) {
+      } else if (isGlobeRef.current && z >= globeOut) {
         isGlobeRef.current = false;
         setIsGlobeMode(false);
         onGlobeModeChangeRef.current(false);
@@ -978,6 +995,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     const key = `${sim.scenario.scenario_id}|${sim.scenario.breakup_lat.toFixed(3)}|${sim.scenario.breakup_lon.toFixed(3)}`;
     if (prevScenarioRef.current !== key) {
       prevScenarioRef.current = key;
+      // The space-time view frames the new scenario itself (App), without the fly's zoom-out
+      if (spaceTime) return;
       const mv = sim.scenario.map_view;
       mapRef.current.flyTo({
         center: [mv.longitude, mv.latitude],
@@ -987,7 +1006,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         duration: 1100,
       });
     }
-  }, [sim]);
+  }, [sim, spaceTime]);
 
   // Spotlight: frame the whole static footprint top-down, so the 4D pieces read at true size
   // against it. Re-frame when the scenario or the footprint changes; restore the view on exit.
@@ -1108,7 +1127,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
   // Smooth Follow-Flight 3D Chase Camera
   useEffect(() => {
-    if (!followFlight || !selectedCallsign || !sim || !mapRef.current || isGlobeRef.current) return;
+    if (!followFlight || !selectedCallsign || !sim || !mapRef.current || isGlobeRef.current || spaceTime) return;
     const f = sim.flights.find((fl) => fl.callsign === selectedCallsign);
     if (!f) return;
     const src = viewMode === "static" ? f.original_path_4d : f.daos_path_4d;
@@ -1133,6 +1152,304 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     if (!overlayRef.current || !sim) return;
 
     const layers: unknown[] = [];
+
+    // The space-time view replaces the scene: height is time, T+0 on the ground and T+60 at
+    // the top. The static closure is a block standing the hour, the 4D plan a stack of
+    // 2-minute slabs per band, and each flight a line through space and time
+    if (spaceTime && !isGlobeMode) {
+      const staticPlan = viewMode === "static";
+      const st = spaceTimeData(sim, staticPlan, spaceTimeBand);
+      const staticLabel = st.staticPoly.length >= 3 ? staticLabelAt(sim, st) : null;
+      const bandLabel = sim.band_reopen_schedule.find((b) => b.band_id === spaceTimeBand)?.band_label;
+      const tNow = Math.max(0, Math.min(60, currentTimeMin));
+      const nowSlot = Math.floor(tNow / 2) * 2;
+      const GLASS = { depthWriteEnabled: false } as const;
+      const mono = { fontFamily: "JetBrains Mono, monospace", fontWeight: 600 } as const;
+
+      if (st.staticPoly.length >= 3) {
+        layers.push(
+          new PolygonLayer<{ polygon: number[][] }>({
+            id: "st-static-block",
+            data: [{ polygon: st.staticPoly }],
+            extruded: true,
+            filled: true,
+            stroked: false,
+            pickable: true,
+            getPolygon: (d) => d.polygon,
+            getElevation: st.height,
+            getFillColor: [239, 68, 68, staticPlan ? 52 : viewMode === "compare" ? 28 : 18],
+            parameters: GLASS,
+            onHover: (info: { x: number; y: number; object?: unknown }) => {
+              if (info.object) {
+                setHoverInfo({
+                  x: info.x,
+                  y: info.y,
+                  title: "Static closure: surface to FL450, all hour",
+                  lines: [
+                    `${sim.economics.static_area_km2.toLocaleString()} km² closed from T+0 to T+60 at every level`,
+                    bandLabel
+                      ? `In ${bandLabel} the 4D plan closes ${Math.round(100 * closedShare(sim, spaceTimeBand))}% of its area-minutes`
+                      : `The 4D plan closes ${Math.round(100 * closedShare(sim, "all"))}% of its volume-hours`,
+                  ],
+                });
+              } else {
+                setHoverInfo(null);
+              }
+            },
+          }),
+          // Its edges, standing the hour
+          new PathLayer<StPos[]>({
+            id: "st-static-pillars",
+            data: [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875].map((f) => {
+              const [lon, lat] = st.staticPoly[Math.min(st.staticPoly.length - 1, Math.floor(f * st.staticPoly.length))];
+              return [
+                [lon, lat, 0],
+                [lon, lat, st.height],
+              ] as StPos[];
+            }),
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d,
+            getColor: [248, 113, 113, staticPlan ? 170 : 90],
+            getWidth: 1,
+          }),
+          new PathLayer<StPos[]>({
+            id: "st-static-grid",
+            data: st.gridRings,
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d,
+            getColor: (_d, { index }) =>
+              index === 0 || index === st.gridRings.length - 1
+                ? [248, 113, 113, staticPlan ? 220 : 150]
+                : [248, 113, 113, staticPlan ? 120 : 75],
+            getWidth: (_d, { index }) => (index === 0 || index === st.gridRings.length - 1 ? 1.8 : 1),
+          })
+        );
+      }
+
+      if (st.slabs.length > 0) {
+        const slabHover = (info: { x: number; y: number; object?: Slab }) => {
+          if (info.object) {
+            const sl = info.object.slice;
+            setHoverInfo({
+              x: info.x,
+              y: info.y,
+              title: `Closed: ${sl.band_label}, T+${sl.time_min} to T+${Math.min(60, sl.time_min + 2)}`,
+              lines: [
+                `${sl.area_km2.toLocaleString()} km², ${sl.active_fragments} fragments in the band`,
+                `Pc per minute inside ${sl.peak_risk_pc.toExponential(1)}, at the edge ${sl.boundary_risk_pc.toExponential(1)}`,
+              ],
+            });
+          } else {
+            setHoverInfo(null);
+          }
+        };
+        layers.push(
+          new PolygonLayer<Slab>({
+            id: "st-slabs",
+            data: st.slabs,
+            extruded: true,
+            filled: true,
+            stroked: false,
+            pickable: true,
+            getPolygon: (d) => d.polygon,
+            getElevation: (d) => d.elevation,
+            // Ahead of now: fainter, still to come
+            getFillColor: (d) => [...BAND_RGB[d.bandIdx], d.slice.time_min >= nowSlot + 2 ? 34 : 92] as [number, number, number, number],
+            updateTriggers: { getFillColor: [nowSlot] },
+            parameters: GLASS,
+            onHover: slabHover,
+          }),
+          new PathLayer<Slab>({
+            id: "st-slab-tops",
+            data: st.slabs,
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => [...d.polygon.map(([lon, lat, zz]) => [lon, lat, zz + d.elevation] as StPos), [d.polygon[0][0], d.polygon[0][1], d.polygon[0][2] + d.elevation]],
+            getColor: (d) => {
+              const [r, g, b] = BAND_RGB[d.bandIdx];
+              return [Math.min(255, r + 40), Math.min(255, g + 60), Math.min(255, b + 60), d.slice.time_min >= nowSlot + 2 ? 60 : 170];
+            },
+            updateTriggers: { getColor: [nowSlot] },
+            getWidth: 1,
+          })
+        );
+      }
+
+      // Flights: filed routes of moved flights (red), where they meet the closures (bright),
+      // ground holds standing at the gate, and what each flies
+      const moved = st.flights.filter((f) => f.filed);
+      const flightColor = (f: StFlight): [number, number, number, number] => {
+        const fl = f.flight;
+        if (selectedCallsign === fl.callsign) return [56, 189, 248, 255];
+        if (staticPlan) return fl.static_status === "BLOCKED" ? [248, 113, 113, 190] : [52, 211, 153, 70];
+        if (fl.daos_status === "REROUTED") return [251, 191, 36, 220];
+        if (fl.daos_status === "HELD") return [251, 113, 133, 220];
+        return [52, 211, 153, 75];
+      };
+      const flightHover = (info: { x: number; y: number; object?: StFlight }) => {
+        if (info.object) {
+          const fl = info.object.flight;
+          const cost = (fl.reroute_cost_usd ?? 0) > 0
+            ? [`Costs ${(fl.reroute_delay_min ?? 0).toFixed(1)} min and ${Math.round(fl.reroute_fuel_kg ?? 0)} kg of fuel ($${Math.round(fl.reroute_cost_usd ?? 0).toLocaleString()})`]
+            : [];
+          setHoverInfo({
+            x: info.x,
+            y: info.y,
+            title: `${fl.callsign} ${fl.origin}→${fl.destination}`,
+            lines: staticPlan
+              ? [fl.static_status === "BLOCKED" ? "Static plan: blocked by the closure" : "Static plan: clear"]
+              : [fl.reroute_note, ...cost],
+          });
+        } else {
+          setHoverInfo(null);
+        }
+      };
+      layers.push(
+        new PathLayer<StFlight>({
+          id: "st-filed",
+          data: moved,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d.filed as StPos[],
+          getColor: [248, 113, 113, 80],
+          getWidth: 1,
+        }),
+        new PathLayer<{ path: StPos[] }>({
+          id: "st-conflicts",
+          data: moved.flatMap((f) => f.conflicts.map((path) => ({ path }))),
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d.path,
+          getColor: [254, 202, 202, 235],
+          getWidth: 2.4,
+          capRounded: true,
+        }),
+        new PathLayer<StFlight>({
+          id: "st-gate-waits",
+          data: st.flights.filter((f) => f.gateWait),
+          pickable: true,
+          widthUnits: "pixels",
+          getPath: (d) => d.gateWait as StPos[],
+          getColor: [251, 113, 133, 235],
+          getWidth: 3.5,
+          capRounded: true,
+          onHover: flightHover,
+        }),
+        new PathLayer<StFlight>({
+          id: "st-flown",
+          data: st.flights.filter((f) => f.flown.length >= 2),
+          pickable: true,
+          widthUnits: "pixels",
+          getPath: (d) => d.flown,
+          getColor: flightColor,
+          getWidth: (d) =>
+            selectedCallsign === d.flight.callsign ? 3.5 : d.filed || (staticPlan && d.flight.static_status === "BLOCKED") ? 2 : 1,
+          updateTriggers: { getColor: [selectedCallsign], getWidth: [selectedCallsign] },
+          onHover: flightHover,
+          onClick: (info: { object?: StFlight }) => {
+            if (info.object) {
+              const cs = info.object.flight.callsign;
+              onSelectCallsign(selectedCallsign === cs ? null : cs);
+            }
+          },
+        })
+      );
+
+      // Now: a sheet sweeping up through the hour, with each flight where it is
+      const plane = nowPlane(st, tNow);
+      const markers = st.flights
+        .map((f) => {
+          const src = staticPlan ? f.flight.original_path_4d : f.flight.daos_path_4d;
+          const ll = lonLatAt(src, tNow);
+          return ll ? { f, position: [ll[0], ll[1], tNow * st.zPerMin] as StPos } : null;
+        })
+        .filter((m): m is { f: StFlight; position: StPos } => m !== null);
+      layers.push(
+        new PolygonLayer<{ polygon: StPos[] }>({
+          id: "st-now-plane",
+          data: [{ polygon: plane }],
+          extruded: false,
+          filled: true,
+          stroked: false,
+          pickable: false,
+          getPolygon: (d) => d.polygon,
+          getFillColor: [226, 232, 240, 16],
+          parameters: GLASS,
+        }),
+        new PathLayer<StPos[]>({
+          id: "st-now-ring",
+          data: [plane],
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [226, 232, 240, 150],
+          getWidth: 1.2,
+        }),
+        new ScatterplotLayer<{ f: StFlight; position: StPos }>({
+          id: "st-now-flights",
+          data: markers,
+          pickable: false,
+          radiusUnits: "pixels",
+          getPosition: (d) => d.position,
+          getRadius: (d) => (d.f.filed || selectedCallsign === d.f.flight.callsign ? 4 : 2.6),
+          getFillColor: (d) => {
+            const c = flightColor(d.f);
+            return [c[0], c[1], c[2], 255];
+          },
+          updateTriggers: { getFillColor: [selectedCallsign] },
+          parameters: OVERLAY_PARAMS,
+        }),
+        new TextLayer<{ position: StPos; text: string; now?: boolean }>({
+          id: "st-labels",
+          data: [...st.ruler.ticks, { position: plane[0], text: `NOW T+${Math.floor(tNow)}`, now: true }],
+          pickable: false,
+          getPosition: (d) => d.position,
+          getText: (d) => d.text,
+          getSize: (d) => (d.now ? 10.5 : 9.5),
+          getColor: (d) => (d.now ? [241, 245, 249, 245] : d.text.startsWith("STATIC") ? [252, 165, 165, 235] : [203, 213, 225, 220]),
+          getTextAnchor: "end",
+          getAlignmentBaseline: "center",
+          getPixelOffset: [-8, 0],
+          background: true,
+          getBackgroundColor: [17, 18, 21, 190],
+          backgroundPadding: [4, 2],
+          parameters: OVERLAY_PARAMS,
+          ...mono,
+        }),
+        // The static block's label above the far side of its top ring (utils/spaceTime.ts)
+        new TextLayer<{ position: StPos; text: string }>({
+          id: "st-static-label",
+          data: staticLabel ? [{ position: staticLabel, text: "STATIC CLOSURE: ALL LEVELS, ALL HOUR" }] : [],
+          pickable: false,
+          getPosition: (d) => d.position,
+          getText: (d) => d.text,
+          getSize: 9.5,
+          getColor: [252, 165, 165, 235],
+          getTextAnchor: "middle",
+          getAlignmentBaseline: "bottom",
+          getPixelOffset: [0, -6],
+          background: true,
+          getBackgroundColor: [17, 18, 21, 190],
+          backgroundPadding: [4, 2],
+          parameters: OVERLAY_PARAMS,
+          ...mono,
+        }),
+        new PathLayer<StPos[]>({
+          id: "st-ruler",
+          data: [st.ruler.path],
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [203, 213, 225, 150],
+          getWidth: 1.2,
+        })
+      );
+      overlayRef.current.setProps({ layers: layers as never[] });
+      return;
+    }
+
     // The climb to the breakup is playing: the clock waits at T+0 and the breakup has not
     // happened yet, so its explosion, fragments and label are not drawn
     const climbing = ascentSec != null && !!sim.ascent;
@@ -3945,6 +4262,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     onFocusNearMiss,
     ascentSec,
     sensors,
+    spaceTime,
+    spaceTimeBand,
   ]);
 
   return (

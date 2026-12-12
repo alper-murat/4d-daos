@@ -76,8 +76,8 @@ export interface BandReopenInfo {
 
 export interface DebrisParticleFrame {
   time_min: number;
-  // [lon, lat, alt_m, mass_class_int]
-  points: [number, number, number, number][];
+  // [lon, lat, alt_m, mass_class_int, speed_ms]; speed is missing from older responses
+  points: [number, number, number, number, number?][];
 }
 
 export interface FlightPathResult {
@@ -227,6 +227,19 @@ export interface WatchTrack {
   nominal_lonlat: [number, number];
 }
 
+/** How one drawn fragment ends: it burns up in the air or reaches the surface */
+export interface FragmentEvent {
+  kind: "burnup" | "impact";
+  time_min: number;
+  lon: number;
+  lat: number;
+  alt_m: number;
+  mass_class: number;
+  speed_ms: number;
+  // Burn-ups only: its flight from breakup to burn-up, [lon, lat, alt_m, time_min]
+  path: [number, number, number, number][];
+}
+
 export interface SimulationResponse {
   scenario: ScenarioSummary;
   static_closure_polygon: number[][];
@@ -234,6 +247,7 @@ export interface SimulationResponse {
   hazard_slices: HazardSlice[];
   band_reopen_schedule: BandReopenInfo[];
   debris_frames: DebrisParticleFrame[];
+  fragment_events?: FragmentEvent[];
   flights: FlightPathResult[];
   economics: EconomicsSummary;
   engine_metrics: EngineMetrics;

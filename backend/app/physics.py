@@ -5,7 +5,7 @@ import math
 from dataclasses import dataclass, field
 import numpy as np
 
-from .models import DebrisParticleFrame, WindLayer
+from .models import DebrisParticleFrame, FragmentEvent, WindLayer
 from .scenarios import ScenarioDefinition
 
 
@@ -19,6 +19,11 @@ DT_S = 2.0
 SNAPSHOT_CEILING_M = 13716.0 + 650.0
 # Snapshots for sweeping each 2-minute hazard slot over the debris motion inside it
 SWEEP_INTERVAL_S = 10.0
+# A drawn fragment that burns up is followed this long after its breakup; it is gone
+# once this share of its heating (sqrt(rho) * v^3 over time) has happened
+BURN_TRACK_S = 360.0
+BURN_DEMISE_HEAT_SHARE = 0.85
+BURN_PATH_EVERY_S = 6.0
 
 # US 1976 Standard Atmosphere reference breakpoints (altitude_m, density_kg_m3)
 _ATMO_ALT_M = np.array(
@@ -64,6 +69,8 @@ class PhysicsRunResult:
     origin_lon: float
     # Filled only when run_monte_carlo_dispersion is asked for snapshot_interval_s
     snapshots: list[FragmentSnapshot] = field(default_factory=list)
+    # How each drawn fragment ends: burn-up or impact (time order)
+    fragment_events: list[FragmentEvent] = field(default_factory=list)
 
 
 def atmospheric_density(alt_m: np.ndarray) -> np.ndarray:
@@ -307,6 +314,12 @@ def run_monte_carlo_dispersion(
     # Downsampled particle indices for smooth 3D UI visualization (~210 fragments)
     vis_count = min(210, num_fragments)
     vis_idx = np.linspace(0, num_fragments - 1, vis_count, dtype=np.int32)
+    vis_mask = np.zeros(num_fragments, dtype=bool)
+    vis_mask[vis_idx] = True
+    # Drawn fragments that burn up: their heating is followed so the burn-up can be shown
+    burn_idx = vis_idx[~survives[vis_idx]]
+    burn_hist: list[tuple[float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    impact_events: list[FragmentEvent] = []
 
     frames: list[SimulationFrameData] = []
     particle_frames: list[DebrisParticleFrame] = []
@@ -340,14 +353,16 @@ def run_monte_carlo_dispersion(
         # Airborne particles for 3D render
         vis_airborne = (z[vis_idx] > 20.0) & survives[vis_idx] & released[vis_idx]
         idx_active = vis_idx[vis_airborne]
+        speed = np.sqrt(vx[idx_active] ** 2 + vy[idx_active] ** 2 + vz[idx_active] ** 2)
         pts = [
             [
                 round(float(lon[i]), 4),
                 round(float(lat[i]), 4),
                 round(float(z[i]), 1),
                 int(mass_class[i]),
+                round(float(v), 0),
             ]
-            for i in idx_active
+            for i, v in zip(idx_active, speed)
         ]
         particle_frames.append(DebrisParticleFrame(time_min=time_min, points=pts))
 
@@ -378,12 +393,21 @@ def run_monte_carlo_dispersion(
     _record_frame(0)
     if steps_per_snapshot:
         _record_snapshot(0.0)
+    if burn_idx.size:
+        zeros = np.zeros(burn_idx.size)
+        burn_hist.append((0.0, x[burn_idx].copy(), y[burn_idx].copy(), z[burn_idx].copy(), zeros, zeros))
 
     for step in range(1, steps_total + 1):
         if window_s > 0.0:
             # Breakup happens at the start of a step; integrate from there on
             released = release_time_s <= (step - 1) * DT_S
         airborne = (z > 0.0) & released
+        t_end = step * DT_S
+        track_burn = bool(burn_idx.size) and bool(
+            np.any(released[burn_idx] & (t_end - release_time_s[burn_idx] <= BURN_TRACK_S + DT_S))
+        )
+        heat = np.zeros(num_fragments) if track_burn else None
+        speed_now = np.zeros(num_fragments) if track_burn else None
         if np.any(airborne):
             z_a = z[airborne]
             rho = atmospheric_density(z_a)
@@ -409,8 +433,38 @@ def run_monte_carlo_dispersion(
             y[airborne] += 0.5 * (vy[airborne] + vy_new) * DT_S
             z_next = z_a + 0.5 * (vz[airborne] + vz_new) * DT_S
 
+            if heat is not None:
+                # Stagnation heating rate (Sutton-Graves form, constant dropped)
+                heat[airborne] = np.sqrt(rho) * speed_rel**3
+                speed_now[airborne] = speed_rel
+
             landed = z_next <= 0.0
             if np.any(landed):
+                air_idx = np.flatnonzero(airborne)
+                for j in np.flatnonzero(landed):
+                    i = air_idx[j]
+                    if not (vis_mask[i] and survives[i]):
+                        continue
+                    # Touchdown inside the step, by linear interpolation of the altitude
+                    frac = float(z_a[j] / max(1e-9, z_a[j] - z_next[j]))
+                    t_hit = (step - 1 + min(1.0, max(0.0, frac))) * DT_S
+                    hlon, hlat = local_km_to_lonlat(
+                        np.array([x[i] / 1000.0]), np.array([y[i] / 1000.0]),
+                        summary.breakup_lat, summary.breakup_lon,
+                    )
+                    impact_events.append(
+                        FragmentEvent(
+                            kind="impact",
+                            time_min=round(t_hit / 60.0, 3),
+                            lon=round(float(hlon[0]), 4),
+                            lat=round(float(hlat[0]), 4),
+                            alt_m=0.0,
+                            mass_class=int(mass_class[i]),
+                            speed_ms=round(
+                                float(math.sqrt(vx_new[j] ** 2 + vy_new[j] ** 2 + vz_new[j] ** 2)), 1
+                            ),
+                        )
+                    )
                 z_next[landed] = 0.0
                 vx_new[landed] = 0.0
                 vy_new[landed] = 0.0
@@ -421,15 +475,85 @@ def run_monte_carlo_dispersion(
             vz[airborne] = vz_new
             z[airborne] = z_next
 
+        if heat is not None:
+            burn_hist.append(
+                (t_end, x[burn_idx].copy(), y[burn_idx].copy(), z[burn_idx].copy(),
+                 speed_now[burn_idx], heat[burn_idx])
+            )
         if step % steps_per_frame == 0:
             _record_frame(int((step * DT_S) // 60))
         if steps_per_snapshot and step % steps_per_snapshot == 0:
             _record_snapshot(step * DT_S)
 
+    burnup_events = _burnup_events(
+        burn_hist, burn_idx, release_time_s, mass_class, summary.breakup_lat, summary.breakup_lon
+    )
     return PhysicsRunResult(
         frames=frames,
         particle_frames=particle_frames,
         origin_lat=summary.breakup_lat,
         origin_lon=summary.breakup_lon,
         snapshots=snapshots,
+        fragment_events=sorted(burnup_events + impact_events, key=lambda e: e.time_min),
     )
+
+
+def _burnup_events(
+    hist: list[tuple[float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+    burn_idx: np.ndarray,
+    release_time_s: np.ndarray,
+    mass_class: np.ndarray,
+    origin_lat: float,
+    origin_lon: float,
+) -> list[FragmentEvent]:
+    """Where each drawn non-surviving fragment burns up, and its flight there.
+
+    hist holds the followed fragments' state at the end of each tracked step (time_s, x, y,
+    z, airspeed, heating rate). A fragment is gone once BURN_DEMISE_HEAT_SHARE of the
+    heating it takes in its first BURN_TRACK_S after breakup has happened.
+    """
+    if not hist or burn_idx.size == 0:
+        return []
+    t = np.array([h[0] for h in hist])
+    xs = np.stack([h[1] for h in hist])
+    ys = np.stack([h[2] for h in hist])
+    zs = np.stack([h[3] for h in hist])
+    vs = np.stack([h[4] for h in hist])
+    qs = np.stack([h[5] for h in hist])
+    lon, lat = local_km_to_lonlat(xs / 1000.0, ys / 1000.0, origin_lat, origin_lon)
+    path_every = max(1, int(round(BURN_PATH_EVERY_S / DT_S)))
+    events: list[FragmentEvent] = []
+    for k, i in enumerate(burn_idx):
+        rel = float(release_time_s[i])
+        rows = np.flatnonzero((t >= rel - 1e-9) & (t - rel <= BURN_TRACK_S))
+        if rows.size < 2:
+            continue
+        heat_total = np.cumsum(qs[rows, k])
+        if heat_total[-1] <= 0.0:
+            continue
+        d = int(np.searchsorted(heat_total, BURN_DEMISE_HEAT_SHARE * heat_total[-1]))
+        d = min(max(d, 1), rows.size - 1)
+        keep = list(range(0, d, path_every)) + [d]
+        path = [
+            [
+                round(float(lon[rows[r], k]), 4),
+                round(float(lat[rows[r], k]), 4),
+                round(float(zs[rows[r], k]), 0),
+                round(float(t[rows[r]]) / 60.0, 3),
+            ]
+            for r in keep
+        ]
+        r = rows[d]
+        events.append(
+            FragmentEvent(
+                kind="burnup",
+                time_min=round(float(t[r]) / 60.0, 3),
+                lon=round(float(lon[r, k]), 4),
+                lat=round(float(lat[r, k]), 4),
+                alt_m=round(float(zs[r, k]), 0),
+                mass_class=int(mass_class[i]),
+                speed_ms=round(float(vs[r, k]), 1),
+                path=path,
+            )
+        )
+    return events

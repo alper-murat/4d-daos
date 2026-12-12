@@ -301,6 +301,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
             mc_baseline_ms,
             coverage_pct,
             mean_margin_km,
+            fragment_events,
         ) = surrogate_engine.predict(
             scenario=scenario,
             wind_profile=wind_profile,
@@ -391,6 +392,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
             )
         mc_ms = round((time.thread_time() - t0) * 1000.0, 1)
         particle_frames = phys.particle_frames
+        fragment_events = phys.fragment_events
         engine_metrics = EngineMetrics(
             engine_used="monte_carlo",
             compute_time_ms=mc_ms,
@@ -436,6 +438,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
         hazard_slices=slices,
         band_reopen_schedule=reopen_schedule,
         debris_frames=particle_frames,
+        fragment_events=fragment_events,
         flights=flights,
         economics=economics,
         engine_metrics=engine_metrics,

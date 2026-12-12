@@ -77,8 +77,22 @@ class BandReopenInfo(BaseModel):
 
 class DebrisParticleFrame(BaseModel):
     time_min: int
-    # Each point: [lon, lat, alt_m, mass_class_int]
+    # Each point: [lon, lat, alt_m, mass_class_int, speed_ms]
     points: list[list[float]]
+
+
+class FragmentEvent(BaseModel):
+    """How one drawn fragment ends: it burns up in the air or reaches the surface."""
+
+    kind: Literal["burnup", "impact"]
+    time_min: float
+    lon: float
+    lat: float
+    alt_m: float
+    mass_class: int
+    speed_ms: float
+    # Burn-ups only: its flight from breakup to burn-up, points [lon, lat, alt_m, time_min]
+    path: list[list[float]] = Field(default_factory=list)
 
 
 class FlightPathResult(BaseModel):
@@ -204,6 +218,7 @@ class SimulationResponse(BaseModel):
     hazard_slices: list[HazardSlice]
     band_reopen_schedule: list[BandReopenInfo]
     debris_frames: list[DebrisParticleFrame]
+    fragment_events: list[FragmentEvent] = Field(default_factory=list)
     flights: list[FlightPathResult]
     economics: EconomicsSummary
     engine_metrics: EngineMetrics

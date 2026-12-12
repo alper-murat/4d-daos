@@ -51,10 +51,9 @@ import {
   buildCurvedMeteorWake,
   buildSheddingSparks,
   interpolateDebrisParticles,
-  METEOR_ICON_ATLAS_URL,
-  METEOR_ICON_MAPPING,
   type MeteorFragment,
 } from "../utils/meteorGraphics";
+import { debrisColor, fragmentEventsFrame, type FxSegment } from "../utils/fragmentFx";
 import { slicesByBand } from "../closure";
 import type { CloudPoint } from "../breakup";
 import { PRIMARY_COLOR, SECONDARY_COLOR, STATUS_COLOR, fmtOdds } from "./ConjunctionsTab";
@@ -2047,111 +2046,53 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       );
     }
 
-    // 8. 60fps Multi-Layer Atmospheric Re-Entry Meteors, Curved Plasma Wakes & Sparks
-    const interpolatedMeteors = interpolateDebrisParticles(
-      sim.debris_frames,
-      currentTimeMin,
-      sim.scenario.heading_deg
-    );
-    const visibleMeteors = globeVisible
-      ? interpolatedMeteors.filter((m) =>
-          globeVisible(m.lon, m.lat, m.altM * verticalScale)
-        )
-      : interpolatedMeteors;
-
-    if (visibleMeteors.length > 0) {
-      const sparks = buildSheddingSparks(visibleMeteors, verticalScale, currentTimeMin);
-
+    // 8. Where pieces land, a splash on the water (fragment_events; utils/fragmentFx.ts).
+    // The falling fragments themselves (9a) are coloured by heat: white-hot while high and
+    // fast, cooling through orange to grey debris as drag slows them
+    const fxZoom = Math.max(0.25, Math.min(3, Math.pow(2, (mapZoom - 5.7) * 0.8)));
+    const fragFx = fragmentEventsFrame(sim.fragment_events, currentTimeMin, verticalScale, fxZoom);
+    const onGlobe = <T,>(items: T[], pos: (d: T) => [number, number, number]): T[] =>
+      globeVisible
+        ? items.filter((d) => {
+            const p = pos(d);
+            return globeVisible(p[0], p[1], p[2]);
+          })
+        : items;
+    const splashFlash = onGlobe(fragFx.splashFlash, (d) => d.position);
+    const splashRings = onGlobe(fragFx.splashRings, (d) => d.position);
+    if (splashFlash.length > 0) {
       layers.push(
-        new PathLayer<MeteorFragment>({
-          id: "meteor-wake-outer",
-          data: visibleMeteors,
+        new IconLayer<FxSprite>({
+          id: "fragment-splash-flash",
+          data: splashFlash,
           pickable: false,
-          widthUnits: "pixels",
-          getPath: (m) => buildCurvedMeteorWake(m, verticalScale, 1.0),
-          getColor: (m) =>
-            m.massClass === 3
-              ? [56, 189, 248, 42]
-              : [234, 88, 12, m.massClass === 0 ? 58 : 44],
-          getWidth: (m) =>
-            m.massClass === 0 ? 5.5 : m.massClass === 1 ? 3.8 : 2.4,
-          updateTriggers: {
-            getPath: [currentTimeMin, verticalScale],
-          },
-        }),
-        new PathLayer<MeteorFragment>({
-          id: "meteor-wake-fire",
-          data: visibleMeteors,
-          pickable: false,
-          widthUnits: "pixels",
-          getPath: (m) => buildCurvedMeteorWake(m, verticalScale, 0.62),
-          getColor: (m) => {
-            if (m.massClass === 3) return [186, 230, 253, 155];
-            if (m.massClass === 0) return [251, 146, 60, 195];
-            return [251, 191, 36, 165];
-          },
-          getWidth: (m) =>
-            m.massClass === 0 ? 2.8 : m.massClass === 1 ? 2.0 : 1.4,
-          updateTriggers: {
-            getPath: [currentTimeMin, verticalScale],
-          },
-        }),
-        new PathLayer<MeteorFragment>({
-          id: "meteor-wake-core",
-          data: visibleMeteors,
-          pickable: false,
-          widthUnits: "pixels",
-          getPath: (m) => buildCurvedMeteorWake(m, verticalScale, 0.28),
-          getColor: [255, 253, 242, 245],
-          getWidth: (m) =>
-            m.massClass === 0 ? 1.5 : m.massClass === 1 ? 1.1 : 0.9,
-          updateTriggers: {
-            getPath: [currentTimeMin, verticalScale],
-          },
+          billboard: false,
+          iconAtlas: FX_ATLAS_URL,
+          iconMapping: FX_ICON_MAPPING,
+          sizeUnits: "meters",
+          getPosition: (d) => d.position,
+          getIcon: (d) => d.icon,
+          getSize: (d) => d.sizePx,
+          getColor: (d) => d.color,
+          parameters: ADDITIVE_PARAMS,
         })
       );
-
-      if (sparks.length > 0) {
-        layers.push(
-          new ScatterplotLayer<[number, number, number]>({
-            id: "meteor-shedding-sparks",
-            data: sparks,
-            pickable: false,
-            radiusUnits: "pixels",
-            getPosition: (s) => s,
-            getRadius: 1.8,
-            getFillColor: [254, 240, 138, 225],
-          })
-        );
-      }
-
+    }
+    if (splashRings.length > 0) {
       layers.push(
-        new IconLayer<MeteorFragment>({
-          id: "meteor-bolide-heads",
-          data: visibleMeteors,
+        new ScatterplotLayer<FxRing>({
+          id: "fragment-splash-rings",
+          data: splashRings,
           pickable: false,
-          billboard: true,
-          iconAtlas: METEOR_ICON_ATLAS_URL,
-          iconMapping: METEOR_ICON_MAPPING,
-          sizeUnits: "pixels",
-          getPosition: (m) => [m.lon, m.lat, m.altM * verticalScale],
-          getIcon: (m) => m.kind,
-          getSize: (m) => {
-            const base =
-              m.massClass === 0
-                ? 26
-                : m.massClass === 1
-                ? 19
-                : m.massClass === 2
-                ? 14
-                : 12;
-            return base * m.flicker * Math.max(0.85, Math.min(1.15, m.altFactor));
-          },
-          getColor: [255, 255, 255, 245],
-          updateTriggers: {
-            getPosition: [currentTimeMin, verticalScale],
-            getSize: [currentTimeMin],
-          },
+          filled: false,
+          stroked: true,
+          getPosition: (d) => d.position,
+          getRadius: (d) => d.radiusM,
+          radiusMinPixels: 2,
+          getLineColor: (d) => d.color,
+          getLineWidth: (d) => d.widthPx,
+          lineWidthUnits: "pixels",
+          parameters: ADDITIVE_PARAMS,
         })
       );
     }
@@ -2174,7 +2115,6 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     const tau = fx ? currentTimeMin - fx.tMin : -1;
     if (!globeVisible || globeVisible(tipPos[0], tipPos[1], tipPos[2])) {
       if (fx && tau >= 0) {
-        const fxZoom = Math.max(0.25, Math.min(3, Math.pow(2, (mapZoom - 5.7) * 0.8)));
         const ex = explosionFrame(fx, tau, verticalScale, fxZoom, sim.scenario.heading_deg);
         if (ex.groundFlash.length > 0) {
           layers.push(
@@ -2302,6 +2242,226 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           })
         );
       }
+    }
+
+    // 9a. The falling fragments, drawn over the explosion so they show leaving its smoke
+    const interpolatedMeteors = interpolateDebrisParticles(
+      sim.debris_frames,
+      currentTimeMin,
+      sim.scenario.heading_deg
+    );
+    const visibleMeteors = globeVisible
+      ? interpolatedMeteors.filter((m) =>
+          globeVisible(m.lon, m.lat, m.altM * verticalScale)
+        )
+      : interpolatedMeteors;
+
+    if (visibleMeteors.length > 0) {
+      const sparks = buildSheddingSparks(
+        visibleMeteors.filter((m) => m.heat > 0.35),
+        verticalScale,
+        currentTimeMin
+      );
+      // Cold pieces have no glowing wake left, only a short smudge
+      const wakeLen = (m: MeteorFragment) => 0.18 + 0.82 * m.heat;
+      const withAlpha = (c: [number, number, number], a: number): [number, number, number, number] => [
+        c[0],
+        c[1],
+        c[2],
+        a,
+      ];
+      const hotCore = (m: MeteorFragment) => {
+        const t = Math.max(0, Math.min(1, (m.heat - 0.35) / 0.45));
+        return t * t * (3 - 2 * t);
+      };
+
+      layers.push(
+        new PathLayer<MeteorFragment>({
+          id: "meteor-wake-outer",
+          data: visibleMeteors,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (m) => buildCurvedMeteorWake(m, verticalScale, wakeLen(m)),
+          getColor: (m) => withAlpha(debrisColor(m.heat * 0.85), 22 + 46 * m.heat),
+          getWidth: (m) =>
+            (m.massClass === 0 ? 5.5 : m.massClass === 1 ? 3.8 : 2.4) * (0.5 + 0.5 * m.heat),
+          updateTriggers: {
+            getPath: [currentTimeMin, verticalScale],
+            getColor: [currentTimeMin],
+            getWidth: [currentTimeMin],
+          },
+        }),
+        new PathLayer<MeteorFragment>({
+          id: "meteor-wake-fire",
+          data: visibleMeteors,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (m) => buildCurvedMeteorWake(m, verticalScale, wakeLen(m) * 0.62),
+          getColor: (m) => withAlpha(debrisColor(m.heat), 50 + 150 * m.heat),
+          getWidth: (m) =>
+            (m.massClass === 0 ? 2.8 : m.massClass === 1 ? 2.0 : 1.4) * (0.6 + 0.4 * m.heat),
+          updateTriggers: {
+            getPath: [currentTimeMin, verticalScale],
+            getColor: [currentTimeMin],
+            getWidth: [currentTimeMin],
+          },
+        }),
+        new PathLayer<MeteorFragment>({
+          id: "meteor-wake-core",
+          data: visibleMeteors,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (m) => buildCurvedMeteorWake(m, verticalScale, 0.28),
+          getColor: (m) => [255, 253, 242, 245 * hotCore(m)],
+          getWidth: (m) =>
+            m.massClass === 0 ? 1.5 : m.massClass === 1 ? 1.1 : 0.9,
+          updateTriggers: {
+            getPath: [currentTimeMin, verticalScale],
+            getColor: [currentTimeMin],
+          },
+        })
+      );
+
+      if (sparks.length > 0) {
+        layers.push(
+          new ScatterplotLayer<[number, number, number]>({
+            id: "meteor-shedding-sparks",
+            data: sparks,
+            pickable: false,
+            radiusUnits: "pixels",
+            getPosition: (s) => s,
+            getRadius: 1.8,
+            getFillColor: [254, 240, 138, 225],
+          })
+        );
+      }
+
+      layers.push(
+        new IconLayer<MeteorFragment>({
+          id: "meteor-bolide-heads",
+          data: visibleMeteors,
+          pickable: false,
+          billboard: true,
+          iconAtlas: FX_ATLAS_URL,
+          iconMapping: FX_ICON_MAPPING,
+          sizeUnits: "pixels",
+          getPosition: (m) => [m.lon, m.lat, m.altM * verticalScale],
+          getIcon: () => "glow",
+          getSize: (m) => {
+            const base = [30, 22, 16, 13][m.massClass] ?? 13;
+            const flicker = m.heat > 0.35 ? m.flicker : 1;
+            return base * flicker * Math.max(0.85, Math.min(1.15, m.altFactor)) * (0.45 + 0.75 * m.heat);
+          },
+          getColor: (m) => withAlpha(debrisColor(m.heat), 90 + 160 * m.heat),
+          parameters: ADDITIVE_PARAMS,
+          updateTriggers: {
+            getPosition: [currentTimeMin, verticalScale],
+            getSize: [currentTimeMin],
+            getColor: [currentTimeMin],
+          },
+        }),
+        // The piece itself: a white-hot point that cools to a grey chunk
+        new ScatterplotLayer<MeteorFragment>({
+          id: "meteor-debris-cores",
+          data: visibleMeteors,
+          pickable: false,
+          radiusUnits: "pixels",
+          getPosition: (m) => [m.lon, m.lat, m.altM * verticalScale],
+          getRadius: (m) => [3.0, 2.5, 2.0, 1.7][m.massClass] ?? 1.7,
+          getFillColor: (m) => withAlpha(debrisColor(Math.min(1, m.heat * 1.25)), 255),
+          stroked: true,
+          lineWidthUnits: "pixels",
+          getLineWidth: 0.8,
+          getLineColor: (m) => [24, 22, 20, 200 * (1 - m.heat)],
+          updateTriggers: {
+            getPosition: [currentTimeMin, verticalScale],
+            getFillColor: [currentTimeMin],
+            getLineColor: [currentTimeMin],
+          },
+        })
+      );
+    }
+
+    // 9b. Fragments that burn up: glowing streaks ending in a flare and a puff of ash
+    // (and the bright spot of each splash)
+    const burnAsh = onGlobe(fragFx.ash, (d) => d.position);
+    const burnTrails = onGlobe(fragFx.trails, (d) => d.path[0]);
+    const burnSparks = onGlobe(fragFx.sparks, (d) => d.head);
+    const fragGlow = onGlobe(fragFx.glow, (d) => d.position);
+    if (burnAsh.length > 0) {
+      layers.push(
+        new IconLayer<FxSprite>({
+          id: "fragment-burn-ash",
+          data: burnAsh,
+          pickable: false,
+          billboard: true,
+          iconAtlas: FX_ATLAS_URL,
+          iconMapping: FX_ICON_MAPPING,
+          sizeUnits: "pixels",
+          getPosition: (d) => d.position,
+          getIcon: (d) => d.icon,
+          getSize: (d) => d.sizePx,
+          getAngle: (d) => d.angle ?? 0,
+          getColor: (d) => d.color,
+          parameters: OVERLAY_PARAMS,
+        })
+      );
+    }
+    if (burnTrails.length > 0) {
+      layers.push(
+        new PathLayer<FxSegment>({
+          id: "fragment-burn-trails",
+          data: burnTrails,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d.path,
+          getColor: (d) => d.color,
+          getWidth: (d) => d.widthPx,
+          parameters: ADDITIVE_PARAMS,
+        })
+      );
+    }
+    if (burnSparks.length > 0) {
+      layers.push(
+        new PathLayer<FxSpark>({
+          id: "fragment-burn-spark-trails",
+          data: burnSparks,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d.trail,
+          getColor: (d) => [d.color[0], d.color[1], d.color[2], d.color[3] * 0.55],
+          getWidth: (d) => d.radiusPx * 0.9,
+          parameters: ADDITIVE_PARAMS,
+        }),
+        new ScatterplotLayer<FxSpark>({
+          id: "fragment-burn-sparks",
+          data: burnSparks,
+          pickable: false,
+          radiusUnits: "pixels",
+          getPosition: (d) => d.head,
+          getRadius: (d) => d.radiusPx,
+          getFillColor: (d) => d.color,
+          parameters: ADDITIVE_PARAMS,
+        })
+      );
+    }
+    if (fragGlow.length > 0) {
+      layers.push(
+        new IconLayer<FxSprite>({
+          id: "fragment-fx-glow",
+          data: fragGlow,
+          pickable: false,
+          billboard: true,
+          iconAtlas: FX_ATLAS_URL,
+          iconMapping: FX_ICON_MAPPING,
+          sizeUnits: "pixels",
+          getPosition: (d) => d.position,
+          getIcon: (d) => d.icon,
+          getSize: (d) => d.sizePx,
+          getColor: (d) => d.color,
+          parameters: ADDITIVE_PARAMS,
+        })
+      );
     }
 
     // 10. Breakup Callout + Aligned Vertical Altitude Ladder (Zero Overlap)

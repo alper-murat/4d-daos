@@ -16,7 +16,7 @@ from .airspace import (
     risk_threshold_margin_multiplier,
     static_polygon_from_slices,
 )
-from .models import DebrisParticleFrame, HazardSlice, ScenarioSummary, WindLayer
+from .models import DebrisParticleFrame, FragmentEvent, HazardSlice, ScenarioSummary, WindLayer
 from .physics import (
     GRAVITY_MS2,
     atmospheric_density,
@@ -158,8 +158,12 @@ def _fast_particle_preview(
     breakup_alt_km: float,
     uncertainty_scale: float,
     n_particles: int = 150,
-) -> list[DebrisParticleFrame]:
-    """Lightweight 150-particle coarse rollout (~2-3 ms) so 3D debris dots animate smoothly."""
+) -> tuple[list[DebrisParticleFrame], list[FragmentEvent]]:
+    """Lightweight 150-particle coarse rollout (~2-3 ms) so 3D debris dots animate smoothly.
+
+    Also returns where each dot reaches the surface. The surrogate only runs launch
+    breakups, where every fragment survives, so there are no burn-ups here.
+    """
     rng = np.random.default_rng(42)
     summary = scenario.summary
     sorted_wind = sorted(wind_profile, key=lambda w: w.alt_m)
@@ -192,6 +196,7 @@ def _fast_particle_preview(
     dt = 6.0
     steps_per_frame = 20  # 20 * 6s = 120s = 2 min
     frames_out: list[DebrisParticleFrame] = []
+    events: list[FragmentEvent] = []
 
     def _snap(t_min: int) -> None:
         air = z > 20.0
@@ -199,15 +204,18 @@ def _fast_particle_preview(
             frames_out.append(DebrisParticleFrame(time_min=t_min, points=[]))
             return
         lons, lats = local_km_to_lonlat(x[air] / 1000.0, y[air] / 1000.0, summary.breakup_lat, summary.breakup_lon)
+        spd = np.sqrt(vx[air] ** 2 + vy[air] ** 2 + vz[air] ** 2)
         pts = [
-            [round(float(lo), 4), round(float(la), 4), round(float(alt), 1), int(mc)]
-            for lo, la, alt, mc in zip(lons, lats, z[air], mass_class[air])
+            [round(float(lo), 4), round(float(la), 4), round(float(alt), 1), int(mc), round(float(v), 0)]
+            for lo, la, alt, mc, v in zip(lons, lats, z[air], mass_class[air], spd)
         ]
         frames_out.append(DebrisParticleFrame(time_min=t_min, points=pts))
 
     _snap(0)
+    step = 0
     for frame_idx in range(1, len(TIME_GRID_MIN)):
         for _ in range(steps_per_frame):
+            step += 1
             air = z > 0.0
             if not np.any(air):
                 break
@@ -229,13 +237,32 @@ def _fast_particle_preview(
             zn = za + 0.5 * (vz[air] + vz_n) * dt
             landed = zn <= 0.0
             if np.any(landed):
+                air_idx = np.flatnonzero(air)
+                xa = x[air]
+                ya = y[air]
+                for j in np.flatnonzero(landed):
+                    frac = float(za[j] / max(1e-9, za[j] - zn[j]))
+                    hlon, hlat = local_km_to_lonlat(
+                        xa[j] / 1000.0, ya[j] / 1000.0, summary.breakup_lat, summary.breakup_lon
+                    )
+                    events.append(
+                        FragmentEvent(
+                            kind="impact",
+                            time_min=round((step - 1 + min(1.0, max(0.0, frac))) * dt / 60.0, 3),
+                            lon=round(float(hlon), 4),
+                            lat=round(float(hlat), 4),
+                            alt_m=0.0,
+                            mass_class=int(mass_class[air_idx[j]]),
+                            speed_ms=round(float(math.sqrt(vx_n[j] ** 2 + vy_n[j] ** 2 + vz_n[j] ** 2)), 1),
+                        )
+                    )
                 zn[landed] = 0.0
                 vx_n[landed] = 0.0
                 vy_n[landed] = 0.0
                 vz_n[landed] = 0.0
             vx[air], vy[air], vz[air], z[air] = vx_n, vy_n, vz_n, zn
         _snap(frame_idx * 2)
-    return frames_out
+    return frames_out, events
 
 
 class SurrogateEngine:
@@ -405,6 +432,7 @@ class SurrogateEngine:
         float,
         float,
         float,
+        list[FragmentEvent],
     ]:
         """Run fast ML surrogate inference + split conformal safety envelope."""
         if self.bundle is None:
@@ -496,7 +524,7 @@ class SurrogateEngine:
             scenario.summary.breakup_lon,
             uncertainty_scale,
         )
-        particle_frames = _fast_particle_preview(
+        particle_frames, fragment_events = _fast_particle_preview(
             scenario,
             wind_profile,
             wind_speed_multiplier,
@@ -519,6 +547,7 @@ class SurrogateEngine:
             round(self.mc_baseline_ms, 1),
             round(empirical_coverage_pct, 1),
             round(mean_margin, 2),
+            fragment_events,
         )
 
 

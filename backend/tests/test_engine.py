@@ -728,6 +728,38 @@ def test_reentry_fragments_wait_for_breakup_and_light_ones_burn_up() -> None:
     assert len(seen.particle_frames[0].points) > 20
 
 
+def test_fragment_events_burn_up_in_the_air_and_impact_at_the_surface() -> None:
+    reentry = SCENARIOS["iberian_reentry"]
+    phys = run_monte_carlo_dispersion(reentry, reentry.cached_wind, breakup_alt_km=78.0)
+    burnups = [e for e in phys.fragment_events if e.kind == "burnup"]
+    impacts = [e for e in phys.fragment_events if e.kind == "impact"]
+    assert burnups and impacts
+    assert len(burnups) + len(impacts) <= 210  # at most one ending per drawn fragment
+    times = [e.time_min for e in phys.fragment_events]
+    assert times == sorted(times)
+    for e in burnups:
+        # Gone high up, while still fast, at the end of a path that starts at the breakup
+        assert e.alt_m > 20000.0 and e.speed_ms > 1000.0
+        assert e.path[0][3] == 0.0 and e.path[-1][3] == e.time_min
+        assert e.path[-1][:3] == [e.lon, e.lat, e.alt_m]
+    for e in impacts:
+        assert e.alt_m == 0.0 and 0.0 < e.time_min <= 60.0 and not e.path
+        assert e.mass_class != 3  # ultra-light pieces never survive a reentry here
+    # Particle points carry speed: orbital at the breakup
+    assert all(len(p) == 5 and p[4] > 6000.0 for p in phys.particle_frames[0].points)
+
+    # A launch breakup has no burn-ups; its drawn pieces land slowly, at terminal speed
+    launch = SCENARIOS["caribbean_breakup"]
+    phys = run_monte_carlo_dispersion(launch, launch.cached_wind, breakup_alt_km=68.0)
+    assert phys.fragment_events and all(e.kind == "impact" for e in phys.fragment_events)
+    assert max(e.speed_ms for e in phys.fragment_events) < 400.0
+
+    # The ML engine's preview reports its impacts too
+    body = client.post("/api/simulate", json={"scenario_id": "caribbean_breakup", "engine": "surrogate"}).json()
+    assert body["fragment_events"] and all(e["kind"] == "impact" for e in body["fragment_events"])
+    assert all(len(p) == 5 for p in body["debris_frames"][0]["points"])
+
+
 def test_reentry_notam_states_the_window() -> None:
     body = client.post(
         "/api/notam",

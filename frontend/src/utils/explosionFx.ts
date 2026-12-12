@@ -146,7 +146,7 @@ const HEAT_RAMP: [number, Rgb][] = [
   [0.0, [70, 38, 34]],
 ];
 
-function heatColor(heat: number): Rgb {
+export function heatColor(heat: number): Rgb {
   const h = Math.max(0, Math.min(1, heat));
   for (let i = 0; i < HEAT_RAMP.length - 1; i++) {
     const [h0, c0] = HEAT_RAMP[i];
@@ -190,7 +190,7 @@ export interface FxFrame {
 }
 
 // Deterministic randoms (mulberry32), so the explosion is the same every replay
-function rng(seed: number): () => number {
+export function rng(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;

@@ -248,7 +248,7 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
 
     aixm_geojson = {
         "type": "FeatureCollection",
-        "name": f"4D-DAOS_{sim.scenario.scenario_id}",
+        "name": f"STRATA_{sim.scenario.scenario_id}",
         "generated_utc": now.isoformat(),
         # RFC 7946: GeoJSON is WGS 84 lon/lat, and has no "crs" member any more
         "features": features,

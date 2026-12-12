@@ -236,3 +236,11 @@ export function declutterLabels(layers: unknown[], vp: Viewport | undefined): un
     return t.layer.clone({ data: t.items.filter((_, i) => !drop.has(i)) });
   });
 }
+
+/**
+ * Every TextLayer after every other layer, each group keeping its own order: no smoke, glow or
+ * trail drawn later in the scene can cover a label
+ */
+export function labelsOnTop(layers: unknown[]): unknown[] {
+  return [...layers.filter((l) => !(l instanceof TextLayer)), ...layers.filter((l) => l instanceof TextLayer)];
+}

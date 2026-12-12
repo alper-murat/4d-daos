@@ -390,6 +390,7 @@ def test_live_flights_across_antimeridian_stay_beside_the_pin(monkeypatch) -> No
             custom_breakup_lat=10.0,
             custom_breakup_lon=179.5,
             engine="monte_carlo",
+            use_live_flights=True,  # as the UI sends for a pin
         )
     )
     assert sim.engine_metrics.flight_source == "opensky-global-cached"
@@ -1212,3 +1213,118 @@ def test_launch_breakups_release_the_six_engines_whole_and_they_fly_furthest() -
     landed[engines] = False
     eng_along = down_by.x_km[engines] * math.sin(hdg) + down_by.y_km[engines] * math.cos(hdg)
     assert eng_along.min() > np.percentile(along[landed], 99)
+
+
+def test_pins_follow_the_live_traffic_switch() -> None:
+    body = {"scenario_id": "custom_global", "custom_breakup_lat": 30.0, "custom_breakup_lon": -40.0, "engine": "surrogate"}
+    off = client.post("/api/simulate", json={**body, "use_live_flights": False}).json()
+    assert off["engine_metrics"]["flight_source"] == "synthetic-global-corridor"
+
+
+def test_a_failed_catalog_refresh_retries_soon_and_stops_claiming_live(monkeypatch) -> None:
+    import httpx
+
+    from app import space_catalog as sc
+
+    cache = sc.SpaceCatalogCache()
+    cache._source = "celestrak-live"
+
+    class Down:
+        def __init__(self, *a, **k) -> None:
+            raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(sc.httpx, "Client", Down)
+    out = cache.get_catalog(force_refresh=True)
+    assert out["source"] == "celestrak-cached"
+    assert out["count"] > 0
+    assert cache._ttl == sc.CATALOG_RETRY_SECONDS
+
+
+def test_global_planes_survive_a_refresh_swapping_the_list(monkeypatch) -> None:
+    from app.global_traffic import GlobalTrafficCache
+
+    cache = GlobalTrafficCache()
+    small = [["S", "X", 0.0, 0.0, 10000.0, 230.0, 90.0]] * 10
+
+    class SwappedOnRead(list):
+        # A refresh in another thread lands right after the size is read
+        def __len__(self) -> int:
+            cache._planes = small
+            return super().__len__()
+
+    cache._planes = SwappedOnRead([["T", "X", 0.0, 0.0, 10000.0, 230.0, 90.0]] * 5000)
+    monkeypatch.setattr(cache, "refresh_if_needed", lambda force_refresh=False: None)
+    out = cache.get_global_planes(limit=3500)
+    assert out["returned_count"] == 3500
+
+
+def test_terrain_tiles_flatten_the_sea_off_the_event_loop_and_close_their_client(monkeypatch) -> None:
+    import io
+
+    from PIL import Image
+    from fastapi.testclient import TestClient
+
+    from app import main as m
+
+    img = Image.new("RGB", (2, 1))
+    img.putpixel((0, 0), (127, 10, 10))  # under the sea
+    img.putpixel((1, 0), (129, 5, 5))  # land
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    class Resp:
+        status_code = 200
+        content = buf.getvalue()
+
+    class Fake:
+        closed = False
+
+        async def get(self, url):
+            return Resp()
+
+        async def aclose(self):
+            Fake.closed = True
+
+    monkeypatch.setattr(m, "_TERRAIN_HTTP_CLIENT", Fake())
+    m._TERRAIN_CACHE.pop((3, 1, 1), None)
+    with TestClient(m.app) as c:
+        r = c.get("/api/terrain/3/1/1.png")
+        assert r.status_code == 200
+        out = Image.open(io.BytesIO(r.content)).convert("RGB")
+        assert out.getpixel((0, 0)) == (128, 0, 0)
+        assert out.getpixel((1, 0)) == (129, 5, 5)
+    assert Fake.closed and m._TERRAIN_HTTP_CLIENT is None
+    m._TERRAIN_CACHE.pop((3, 1, 1), None)
+
+
+def test_plans_and_checks_are_cached_only_when_nothing_live_goes_in(monkeypatch) -> None:
+    from app import main as m
+
+    calls = {"plan": 0, "check": 0}
+    build, check = m._build_plan, m.run_safety_check
+
+    def counted_build(req):
+        calls["plan"] += 1
+        return build(req)
+
+    def counted_check(ctx, sim):
+        calls["check"] += 1
+        return check(ctx, sim)
+
+    monkeypatch.setattr(m, "_build_plan", counted_build)
+    monkeypatch.setattr(m, "run_safety_check", counted_check)
+    body = {"scenario_id": "caribbean_breakup", "engine": "surrogate"}
+    client.post("/api/simulate", json=body)
+    client.post("/api/safety-check", json=body)
+    client.post("/api/notam", json=body)
+    # The altitude the UI sends is the scenario's default: the same plan
+    client.post("/api/simulate", json={**body, "breakup_alt_km": 68.0})
+    assert calls == {"plan": 1, "check": 1}
+    # Anything else is another plan
+    client.post("/api/simulate", json={**body, "breakup_alt_km": 70.0})
+    assert calls["plan"] == 2
+    # Live inputs change under the same request: never cached
+    live = {"scenario_id": "custom_global", "custom_breakup_lat": 30.0, "custom_breakup_lon": -40.0, "use_live_flights": True}
+    client.post("/api/simulate", json=live)
+    client.post("/api/simulate", json=live)
+    assert calls["plan"] == 4

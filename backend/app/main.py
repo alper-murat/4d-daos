@@ -6,6 +6,7 @@ import io
 import math
 from datetime import timedelta
 import struct
+import threading
 import time
 import zlib
 import anyio
@@ -24,7 +25,7 @@ from .airspace import (
     compute_band_reopen_schedule,
     risk_threshold_margin_multiplier,
 )
-from .global_traffic import global_traffic_cache
+from .global_traffic import _synthetic_oceanic_corridor, global_traffic_cache
 from .ml_surrogate import surrogate_engine
 from .models import (
     ConjunctionsResponse,
@@ -112,6 +113,11 @@ async def _lifespan(_app: FastAPI):
     if surrogate_engine.is_loaded:
         await anyio.to_thread.run_sync(surrogate_engine._warm_predict)
     yield
+    # The terrain proxy's connection pool (opened on the first tile) is closed with the app
+    global _TERRAIN_HTTP_CLIENT
+    if _TERRAIN_HTTP_CLIENT is not None:
+        await _TERRAIN_HTTP_CLIENT.aclose()
+        _TERRAIN_HTTP_CLIENT = None
 
 
 app = FastAPI(
@@ -166,7 +172,78 @@ def _default_breakup_alt_km(req: SimulationRequest) -> float:
     return get_scenario(req.scenario_id).summary.default_breakup_alt_km
 
 
+
+def _pin_traffic(lat: float, lon: float, use_live: bool) -> tuple[list, str]:
+    """Traffic round a dropped pin or a tracked object: there is no scripted traffic there, so
+    the live switch chooses between what is flying near it now and a synthetic corridor."""
+    if use_live:
+        return global_traffic_cache.extract_corridor_flights(
+            lat, lon, max_flights=90, allow_synthetic_fallback=True
+        )
+    return _synthetic_oceanic_corridor(lat, lon), "synthetic-global-corridor"
+
+# The plan and its independent check, by request. Both are deterministic for the same request
+# (seeded physics, fixed surrogate), and the UI asks for the same plan two or three times in
+# a row: /api/simulate, then /api/safety-check, then /api/notam on export. Only requests that
+# read nothing live are kept: live wind, live traffic and the reentry watchlist change under
+# them. A plan served from here repeats the timings measured when it was built.
+_PLAN_CACHE: OrderedDict[str, tuple[SimulationResponse, PlanContext]] = OrderedDict()
+_CHECK_CACHE: OrderedDict[str, SafetyCheck] = OrderedDict()
+_PLAN_CACHE_MAX = 12  # a Monte Carlo plan with its debris frames is a few MB
+_PLAN_CACHE_LOCK = threading.Lock()
+
+
+def _cache_key(req: SimulationRequest) -> str | None:
+    if req.use_live_wind or req.use_live_flights or req.scenario_id == "tracked_reentry":
+        return None
+    if req.breakup_alt_km is None:
+        req = req.model_copy(update={"breakup_alt_km": _default_breakup_alt_km(req)})
+    return req.model_dump_json()
+
+
+def _cache_get(cache: OrderedDict, key: str | None):
+    if key is None:
+        return None
+    with _PLAN_CACHE_LOCK:
+        hit = cache.get(key)
+        if hit is not None:
+            cache.move_to_end(key)
+        return hit
+
+
+def _cache_put(cache: OrderedDict, key: str | None, value) -> None:
+    if key is None:
+        return
+    with _PLAN_CACHE_LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > _PLAN_CACHE_MAX:
+            cache.popitem(last=False)
+
+
 def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
+    """The plan for this request, from the cache when it has been built before."""
+    key = _cache_key(req)
+    hit = _cache_get(_PLAN_CACHE, key)
+    if hit is not None:
+        return hit
+    out = _build_plan(req)
+    _cache_put(_PLAN_CACHE, key, out)
+    return out
+
+
+def _check(req: SimulationRequest) -> tuple[SimulationResponse, SafetyCheck]:
+    """The plan and its independent check (a second, larger run), both cached."""
+    sim, ctx = _plan(req)
+    key = _cache_key(req)
+    check = _cache_get(_CHECK_CACHE, key)
+    if check is None:
+        check = run_safety_check(ctx, sim)
+        _cache_put(_CHECK_CACHE, key, check)
+    return sim, check
+
+
+def _build_plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
     """Build the plan, and keep what it was built from for the independent check."""
     if req.breakup_alt_km is None:
         req = req.model_copy(update={"breakup_alt_km": _default_breakup_alt_km(req)})
@@ -216,9 +293,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
         else:
             wind_profile = list(scenario.cached_wind)
             wind_source = scenario.wind_label
-        flights_override, flight_source = global_traffic_cache.extract_corridor_flights(
-            lat, lon, max_flights=90, allow_synthetic_fallback=True
-        )
+        flights_override, flight_source = _pin_traffic(lat, lon, req.use_live_flights)
     elif is_custom:
         lat = req.custom_breakup_lat if req.custom_breakup_lat is not None else 41.0
         lon = req.custom_breakup_lon if req.custom_breakup_lon is not None else 29.0
@@ -234,9 +309,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
         else:
             wind_profile = list(scenario.cached_wind)
             wind_source = scenario.wind_label
-        flights_override, flight_source = global_traffic_cache.extract_corridor_flights(
-            lat, lon, max_flights=90, allow_synthetic_fallback=True
-        )
+        flights_override, flight_source = _pin_traffic(lat, lon, req.use_live_flights)
     else:
         scenario = get_scenario(req.scenario_id)
         if req.use_live_wind:
@@ -508,19 +581,19 @@ def simulate(req: SimulationRequest) -> SimulationResponse:
 def safety_check(req: SimulationRequest) -> SafetyCheck:
     """Replay the plan /api/simulate returns for this request against an independent run."""
     try:
-        sim, ctx = _plan(req)
+        return _check(req)[1]
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return run_safety_check(ctx, sim)
 
 
 @app.post("/api/notam", response_model=NotamResponse)
 def export_notam(req: SimulationRequest) -> NotamResponse:
     try:
-        sim, ctx = _plan(req)
+        sim, check = _check(req)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return build_digital_notam(sim, run_safety_check(ctx, sim))
+    # Not cached: the NOTAM is stamped with the time it is issued
+    return build_digital_notam(sim, check)
 
 
 @app.get("/api/live-wind/{scenario_id}")
@@ -678,7 +751,9 @@ async def get_terrain_tile(z: int, x: int, y: int) -> Response:
         client = _get_terrain_client()
         resp = await client.get(url)
         if resp.status_code == 200 and resp.content:
-            data = _clamp_sea_level_terrarium(resp.content)
+            # Decoding and re-encoding a 256 px PNG takes milliseconds of CPU: off the event
+            # loop, so the tiles of one view (dozens at once) don't hold up every other request
+            data = await anyio.to_thread.run_sync(_clamp_sea_level_terrarium, resp.content)
             _TERRAIN_CACHE[key] = data
             if len(_TERRAIN_CACHE) > _TERRAIN_CACHE_MAX:
                 _TERRAIN_CACHE.popitem(last=False)

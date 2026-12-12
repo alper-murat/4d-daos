@@ -2,12 +2,15 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
+import threading
 import time
 import httpx
 
 MU_EARTH_KM3_S2 = 398600.4418
 EARTH_RADIUS_KM = 6371.0
 CATALOG_TTL_SECONDS = 900.0  # 15 minutes
+# After a failed refresh (offline, CelesTrak down or rate-limiting), try again sooner
+CATALOG_RETRY_SECONDS = 60.0
 
 
 def _wrap_lon180(lon: float) -> float:
@@ -206,19 +209,27 @@ class SpaceCatalogCache:
         self._cached_objects: list[dict] = _fallback_space_catalog()
         self._source: str = "cached-gp-catalog"
         self._last_fetch_ts: float = 0.0
+        self._ttl: float = CATALOG_TTL_SECONDS
+        # One refresh at a time; the others serve what is cached (the built-in catalog at worst)
+        self._refresh_lock = threading.Lock()
         self._timestamp_utc: str = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def get_catalog(self, force_refresh: bool = False) -> dict:
         now = time.time()
-        stale = (now - self._last_fetch_ts) > CATALOG_TTL_SECONDS
-        if force_refresh or self._last_fetch_ts == 0.0 or stale:
-            self._refresh_from_celestrak()
+        stale = (now - self._last_fetch_ts) > self._ttl
+        if (force_refresh or self._last_fetch_ts == 0.0 or stale) and self._refresh_lock.acquire(blocking=False):
+            try:
+                self._refresh_from_celestrak()
+            finally:
+                self._refresh_lock.release()
 
+        # One read of each: a refresh in another thread swaps them, never changes them in place
+        objects = self._cached_objects
         return {
             "source": self._source,
             "timestamp_utc": self._timestamp_utc,
-            "count": len(self._cached_objects),
-            "objects": self._cached_objects,
+            "count": len(objects),
+            "objects": objects,
         }
 
     def _refresh_from_celestrak(self) -> None:
@@ -347,12 +358,18 @@ class SpaceCatalogCache:
                 self._cached_objects = objects
                 self._source = "celestrak-live"
                 self._last_fetch_ts = time.time()
+                self._ttl = CATALOG_TTL_SECONDS
                 self._timestamp_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 return
         except Exception:
             pass
 
+        # Failed: what we hold was not refreshed, so it is no longer live; retry in a minute
+        # rather than serve the stale or built-in catalog for the full 15
         self._last_fetch_ts = time.time()
+        self._ttl = CATALOG_RETRY_SECONDS
+        if self._source == "celestrak-live":
+            self._source = "celestrak-cached"
 
 
 space_catalog_cache = SpaceCatalogCache()

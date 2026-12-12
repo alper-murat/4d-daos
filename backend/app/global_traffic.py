@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -69,6 +71,9 @@ class GlobalTrafficCache:
         self._timestamp_utc: str = ""
         self._last_fetch_mono: float = 0.0
         self._source: str = "empty"
+        # One refresh at a time. Readers never take it: they read self._planes once into a
+        # local and use that, and a refresh swaps in a new list instead of changing the old one.
+        self._refresh_lock = threading.Lock()
         self._load_disk_cache()
 
     def _load_disk_cache(self) -> None:
@@ -87,7 +92,10 @@ class GlobalTrafficCache:
     def _save_disk_cache(self) -> None:
         try:
             CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-            CACHE_PATH.write_text(
+            # Written whole to a temporary file and then renamed over the cache, so a crash or
+            # a reader at startup never sees half a file
+            tmp = CACHE_PATH.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(
                 json.dumps(
                     {
                         "timestamp_utc": self._timestamp_utc,
@@ -96,6 +104,7 @@ class GlobalTrafficCache:
                 ),
                 encoding="utf-8",
             )
+            os.replace(tmp, CACHE_PATH)
         except Exception:
             pass
 
@@ -107,7 +116,18 @@ class GlobalTrafficCache:
             and (now_mono - self._last_fetch_mono) < CACHE_TTL_SEC
         ):
             return
+        # Another request is already refreshing: use the snapshot we hold rather than wait
+        # up to 7 s for it, unless there is none yet
+        if not self._refresh_lock.acquire(blocking=not self._planes):
+            return
+        try:
+            # A request that waited for the lock finds the snapshot the other one just fetched
+            if force_refresh or not self._planes or (time.monotonic() - self._last_fetch_mono) >= CACHE_TTL_SEC:
+                self._refresh(now_mono)
+        finally:
+            self._refresh_lock.release()
 
+    def _refresh(self, now_mono: float) -> None:
         try:
             with httpx.Client(timeout=7.0) as client:
                 resp = client.get("https://opensky-network.org/api/states/all")
@@ -168,7 +188,11 @@ class GlobalTrafficCache:
 
     def get_global_planes(self, limit: int = 3500, force_refresh: bool = False) -> dict:
         self.refresh_if_needed(force_refresh=force_refresh)
-        total = len(self._planes)
+        # One read: a refresh in another thread may swap the list while this one samples it
+        planes = self._planes
+        source = self._source
+        timestamp = self._timestamp_utc
+        total = len(planes)
         if total == 0:
             return {
                 "source": "empty",
@@ -180,13 +204,13 @@ class GlobalTrafficCache:
 
         if total > limit > 0:
             step = total / float(limit)
-            sampled = [self._planes[int(i * step)] for i in range(limit)]
+            sampled = [planes[int(i * step)] for i in range(limit)]
         else:
-            sampled = list(self._planes)
+            sampled = list(planes)
 
         return {
-            "source": self._source,
-            "timestamp_utc": self._timestamp_utc or datetime.now(timezone.utc).isoformat(),
+            "source": source,
+            "timestamp_utc": timestamp or datetime.now(timezone.utc).isoformat(),
             "total_airborne": total,
             "returned_count": len(sampled),
             "planes": sampled,
@@ -205,7 +229,7 @@ class GlobalTrafficCache:
         km_per_deg_lon = km_per_deg_lat * cos_lat
 
         nearby: list[tuple[float, list]] = []
-        for p in self._planes:
+        for p in self._planes:  # evaluated once: the loop keeps the list it started with
             _, _, lon, lat, alt_m, vel_ms, _ = p
             if alt_m < 3500.0 or vel_ms < 110.0:
                 continue

@@ -1069,6 +1069,9 @@ export const App: React.FC = () => {
       custom_breakup_lon: undefined,
       custom_heading_deg: undefined,
       breakup_alt_km: DEFAULT_BREAKUP_ALT_KM.tracked_reentry,
+      // No scripted traffic there: what is flying near it now (the Live traffic switch turns
+      // it into a synthetic corridor), as for a dropped pin
+      use_live_flights: true,
     }));
   }, []);
 

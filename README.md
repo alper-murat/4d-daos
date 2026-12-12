@@ -209,6 +209,8 @@ backend/.venv/bin/pip install -r backend/requirements.txt
 backend/.venv/bin/python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
 ```
 
+The server keeps the last dozen plans and their independent checks in memory, by request, so the UI's `simulate`, `safety-check` and NOTAM calls for one plan build it once. Requests that read anything live (live wind, live traffic, a tracked object) are always rebuilt. A cached plan repeats the engine timings measured when it was built.
+
 ### Frontend (React + TypeScript + Vite)
 ```bash
 cd frontend
@@ -218,7 +220,7 @@ npm run dev -- --host 127.0.0.1 --port 5173
 
 ### Verification & Tests
 ```bash
-# Backend physics, risk model, conformal surrogate, reentry window, safety check, reentry watchlist, orbital breakups, conjunctions, scenarios, reroute decisions & space endpoints (66 tests, 5 files)
+# Backend physics, risk model, conformal surrogate, reentry window, safety check, reentry watchlist, orbital breakups, conjunctions, scenarios, reroute decisions & space endpoints (71 tests, 5 files)
 backend/.venv/bin/python -m pytest backend/tests -v
 
 # Refetch the scenarios' archived winds (network, a few seconds; then retrain and recalibrate)

@@ -414,7 +414,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     ? "live"
                     : metrics.flight_source === "scripted-flights"
                       ? "built-in"
-                      : "cached"}
+                      : metrics.flight_source.startsWith("synthetic")
+                        ? "synthetic"
+                        : "cached"}
                 </span>
               )}
             </div>

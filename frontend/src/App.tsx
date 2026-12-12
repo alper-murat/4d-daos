@@ -33,6 +33,7 @@ import { VerticalProfilePanel } from "./components/VerticalProfilePanel";
 import { mapApiSpaceObjects, SPACE_CATALOG, type SpaceObject } from "./utils/spaceOrbits";
 import { fmtOdds } from "./components/ConjunctionsTab";
 import { fmtUtc } from "./components/WatchlistTab";
+import { breakupFx, fxPlaybackRate } from "./utils/explosionFx";
 import type {
   BreakupEventKey,
   ConjunctionsResponse,
@@ -652,7 +653,9 @@ export const App: React.FC = () => {
     };
   }, [sim]);
 
-  // Smooth 60fps animation loop for 4D playback
+  // Smooth 60fps animation loop for 4D playback; it slows around the breakup so the
+  // explosion can be seen at any speed
+  const breakupMin = useMemo(() => breakupFx(sim)?.tMin ?? null, [sim]);
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
@@ -662,7 +665,8 @@ export const App: React.FC = () => {
       const dtSec = Math.min(0.1, (now - lastTs) / 1000);
       lastTs = now;
       setCurrentTimeMin((prev) => {
-        const next = prev + dtSec * speed * 0.9;
+        const rate = breakupMin == null ? 1 : fxPlaybackRate(prev - breakupMin);
+        const next = prev + dtSec * speed * 0.9 * rate;
         return next > 60 ? 0 : next;
       });
       rafId = requestAnimationFrame(tick);
@@ -670,7 +674,7 @@ export const App: React.FC = () => {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, speed]);
+  }, [isPlaying, speed, breakupMin]);
 
   // Trigger live HUD toast when playback crosses a band's reopen_min
   useEffect(() => {

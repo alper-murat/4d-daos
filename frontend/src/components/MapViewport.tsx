@@ -20,6 +20,18 @@ import {
   type SpaceTrailSegment,
 } from "../utils/spaceOrbits";
 import {
+  ADDITIVE_PARAMS,
+  breakupFx,
+  explosionFrame,
+  fxLabelAlpha,
+  FX_ATLAS_URL,
+  FX_ICON_MAPPING,
+  OVERLAY_PARAMS,
+  type FxRing,
+  type FxSpark,
+  type FxSprite,
+} from "../utils/explosionFx";
+import {
   inEarthShadow,
   nightCapsGeoJSON,
   splitPathBySunlight,
@@ -431,7 +443,7 @@ export interface CameraCommand {
 }
 
 // Layers kept in space mode: tracked objects, the breakup cloud in orbit and the close approaches.
-// The scenario's own "breakup-shockwave/glow/beacon" (the rocket breakup over the airspace) are not.
+// The scenario's own "breakup-fx-*", "breakup-glow" and "breakup-beacon" (the breakup over the airspace) are not.
 const SPACE_LAYER_PREFIXES = ["space-", "tracked-window-", "conjunction-"];
 const SPACE_LAYER_IDS = new Set([
   "breakup-parent-orbit",
@@ -1834,11 +1846,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     // 7. Pre-Breakup Rocket Entry Plasma Arc (glow + plasma + white-hot core)
     if (sim.rocket_trajectory && sim.rocket_trajectory.length >= 2) {
       const arcData = [
-        sim.rocket_trajectory.map(([lon, lat, alt]) => [
-          lon,
-          lat,
-          alt * verticalScale * 0.35,
-        ]),
+        sim.rocket_trajectory.map(([lon, lat, alt]) => [lon, lat, alt * verticalScale]),
       ];
       layers.push(
         new PathLayer<[number, number, number][]>({
@@ -2148,7 +2156,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       );
     }
 
-    // 9. Breakup origin shockwave + glowing atmospheric burst beacon
+    // 9. The breakup: flash, fireball, shock fronts, sparks and smoke at the breakup point,
+    // at the same exaggerated height as the fragments it releases (utils/explosionFx.ts)
     const tip =
       sim.rocket_trajectory && sim.rocket_trajectory.length > 0
         ? sim.rocket_trajectory[sim.rocket_trajectory.length - 1]
@@ -2157,52 +2166,142 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             sim.scenario.breakup_lat,
             sim.scenario.default_breakup_alt_km * 1000,
           ];
-    const shockPhase = currentTimeMin < 10 ? 14 + currentTimeMin * 2.4 : 20 + Math.sin(currentTimeMin * 2) * 2.5;
-    const shockAlpha = currentTimeMin < 10 ? Math.round(165 - currentTimeMin * 10) : 75;
-    const tipPos: [number, number, number] = [
-      tip[0],
-      tip[1],
-      tip[2] * verticalScale * 0.35,
-    ];
+    const fx = breakupFx(sim);
+    const blastLon = fx ? fx.lon : tip[0];
+    const blastLat = fx ? fx.lat : tip[1];
+    const blastAltM = fx ? fx.altM : tip[2];
+    const tipPos: [number, number, number] = [blastLon, blastLat, blastAltM * verticalScale];
+    const tau = fx ? currentTimeMin - fx.tMin : -1;
     if (!globeVisible || globeVisible(tipPos[0], tipPos[1], tipPos[2])) {
-      layers.push(
-        new ScatterplotLayer({
-          id: "breakup-shockwave",
-          data: [{ pos: tipPos }],
-          pickable: false,
-          radiusUnits: "pixels",
-          filled: false,
-          stroked: true,
-          getPosition: (d: { pos: [number, number, number] }) => d.pos,
-          getRadius: shockPhase,
-          getLineColor: [253, 186, 116, shockAlpha],
-          lineWidthMinPixels: 1.6,
-          updateTriggers: {
-            getRadius: [currentTimeMin],
-            getLineColor: [currentTimeMin],
-          },
-        }),
-        new ScatterplotLayer({
-          id: "breakup-glow",
-          data: [{ pos: tipPos }],
-          pickable: false,
-          radiusUnits: "pixels",
-          getPosition: (d: { pos: [number, number, number] }) => d.pos,
-          getRadius: 12,
-          getFillColor: [249, 115, 22, 68],
-        }),
-        new ScatterplotLayer({
-          id: "breakup-beacon",
-          data: [{ pos: tipPos }],
-          radiusUnits: "pixels",
-          getPosition: (d: { pos: [number, number, number] }) => d.pos,
-          getRadius: 5.5,
-          getFillColor: [255, 251, 235, 250],
-          getLineColor: [244, 63, 94, 240],
-          stroked: true,
-          lineWidthMinPixels: 2.0,
-        })
-      );
+      if (fx && tau >= 0) {
+        const fxZoom = Math.max(0.25, Math.min(3, Math.pow(2, (mapZoom - 5.7) * 0.8)));
+        const ex = explosionFrame(fx, tau, verticalScale, fxZoom, sim.scenario.heading_deg);
+        if (ex.groundFlash.length > 0) {
+          layers.push(
+            new IconLayer<FxSprite>({
+              id: "breakup-fx-ground-flash",
+              data: ex.groundFlash,
+              pickable: false,
+              billboard: false,
+              iconAtlas: FX_ATLAS_URL,
+              iconMapping: FX_ICON_MAPPING,
+              sizeUnits: "meters",
+              getPosition: (d) => d.position,
+              getIcon: (d) => d.icon,
+              getSize: (d) => d.sizePx,
+              getColor: (d) => d.color,
+              parameters: ADDITIVE_PARAMS,
+            })
+          );
+        }
+        if (ex.smoke.length > 0) {
+          layers.push(
+            new IconLayer<FxSprite>({
+              id: "breakup-fx-smoke",
+              data: ex.smoke,
+              pickable: false,
+              billboard: true,
+              iconAtlas: FX_ATLAS_URL,
+              iconMapping: FX_ICON_MAPPING,
+              sizeUnits: "pixels",
+              getPosition: (d) => d.position,
+              getIcon: (d) => d.icon,
+              getSize: (d) => d.sizePx,
+              getAngle: (d) => d.angle ?? 0,
+              getColor: (d) => d.color,
+              parameters: OVERLAY_PARAMS,
+            })
+          );
+        }
+        if (ex.shockRings.length > 0) {
+          layers.push(
+            new ScatterplotLayer<FxRing>({
+              id: "breakup-fx-shock-rings",
+              data: ex.shockRings,
+              pickable: false,
+              filled: false,
+              stroked: true,
+              getPosition: (d) => d.position,
+              getRadius: (d) => d.radiusM,
+              getLineColor: (d) => d.color,
+              getLineWidth: (d) => d.widthPx,
+              lineWidthUnits: "pixels",
+              parameters: ADDITIVE_PARAMS,
+            })
+          );
+        }
+        if (ex.sparks.length > 0) {
+          layers.push(
+            new PathLayer<FxSpark>({
+              id: "breakup-fx-spark-trails",
+              data: ex.sparks,
+              pickable: false,
+              widthUnits: "pixels",
+              getPath: (d) => d.trail,
+              getColor: (d) => [d.color[0], d.color[1], d.color[2], d.color[3] * 0.55],
+              getWidth: (d) => d.radiusPx * 0.9,
+              parameters: ADDITIVE_PARAMS,
+            }),
+            new ScatterplotLayer<FxSpark>({
+              id: "breakup-fx-sparks",
+              data: ex.sparks,
+              pickable: false,
+              radiusUnits: "pixels",
+              getPosition: (d) => d.head,
+              getRadius: (d) => d.radiusPx,
+              getFillColor: (d) => d.color,
+              parameters: ADDITIVE_PARAMS,
+            })
+          );
+        }
+        if (ex.glow.length > 0) {
+          layers.push(
+            new IconLayer<FxSprite>({
+              id: "breakup-fx-glow",
+              data: ex.glow,
+              pickable: false,
+              billboard: true,
+              iconAtlas: FX_ATLAS_URL,
+              iconMapping: FX_ICON_MAPPING,
+              sizeUnits: "pixels",
+              getPosition: (d) => d.position,
+              getIcon: (d) => d.icon,
+              getSize: (d) => d.sizePx,
+              getColor: (d) => d.color,
+              parameters: ADDITIVE_PARAMS,
+            })
+          );
+        }
+      }
+      // After the blast, an ember marks where it broke up (or the nominal point, in a window)
+      const afterglow = fx ? Math.min(1, Math.max(0, (tau - 0.6) / 1.5)) : 1;
+      if (afterglow > 0) {
+        const pulse = 0.85 + 0.15 * Math.sin(currentTimeMin * 3);
+        layers.push(
+          new ScatterplotLayer({
+            id: "breakup-glow",
+            data: [{ pos: tipPos }],
+            pickable: false,
+            radiusUnits: "pixels",
+            getPosition: (d: { pos: [number, number, number] }) => d.pos,
+            getRadius: 11 * pulse,
+            getFillColor: [249, 115, 22, 70 * afterglow],
+            parameters: ADDITIVE_PARAMS,
+          }),
+          new ScatterplotLayer({
+            id: "breakup-beacon",
+            data: [{ pos: tipPos }],
+            pickable: false,
+            radiusUnits: "pixels",
+            getPosition: (d: { pos: [number, number, number] }) => d.pos,
+            getRadius: 4.5,
+            getFillColor: [255, 251, 235, 250 * afterglow],
+            getLineColor: [244, 63, 94, 240 * afterglow],
+            stroked: true,
+            lineWidthMinPixels: 1.6,
+          })
+        );
+      }
     }
 
     // 10. Breakup Callout + Aligned Vertical Altitude Ladder (Zero Overlap)
@@ -2213,16 +2312,18 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       textColor: [number, number, number, number];
       pixelOffset: [number, number];
       anchor: "start" | "middle";
-    }[] = [
-      {
-        position: [tip[0], tip[1], tip[2] * verticalScale * 0.35 + 4500],
-        text: `BREAKUP · ${Math.round(tip[2] / 1000)} KM`,
-        borderColor: [244, 63, 94, 160],
-        textColor: [253, 164, 175, 255],
-        pixelOffset: [0, -14],
+    }[] = [];
+    const labelAlpha = fx && tau >= 0 ? fxLabelAlpha(tau) : 1;
+    if (labelAlpha > 0.02) {
+      skyLabels.push({
+        position: tipPos,
+        text: `BREAKUP · ${Math.round(blastAltM / 1000)} KM`,
+        borderColor: [244, 63, 94, 160 * labelAlpha],
+        textColor: [253, 164, 175, 255 * labelAlpha],
+        pixelOffset: [0, -18],
         anchor: "middle",
-      },
-    ];
+      });
+    }
 
     const ladderLeaders: [number, number, number][][] = [];
     if (viewMode !== "static" && !isGlobeMode) {
@@ -2333,7 +2434,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         fontFamily: "JetBrains Mono, monospace",
         fontWeight: 600,
         background: true,
-        getBackgroundColor: [10, 10, 12, 225],
+        // Fades with its text (the breakup label waits for the fireball to fade)
+        getBackgroundColor: (d) => [10, 10, 12, Math.min(225, d.textColor[3] * 0.92)],
         backgroundPadding: [5, 2],
         getBorderColor: (d) => d.borderColor,
         getBorderWidth: 1,

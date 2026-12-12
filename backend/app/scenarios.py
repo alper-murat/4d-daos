@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
 import math
 import time
 from dataclasses import dataclass
+from pathlib import Path
+
 import httpx
 
 from .models import AscentPath, LaunchSite, MapViewConfig, ScenarioSummary, WindLayer
@@ -49,6 +52,8 @@ class ScenarioDefinition:
     # to reach airspace. Launch breakups at ~2 km/s: all of it. An orbital reentry at
     # ~7.4 km/s melts most light structure first (illustrative values, not a demise model).
     survival_by_class: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
+    # Where cached_wind comes from, reported as the wind source when live winds are off
+    wind_label: str = "builtin-wind-profile"
 
 
 # A reentry prediction made L minutes ahead is typically good to about +/-20% of L
@@ -66,6 +71,19 @@ def _uv_from_speed_dir_from(speed_ms: float, dir_from_deg: float) -> tuple[float
     u = -speed_ms * math.sin(rad)
     v = -speed_ms * math.cos(rad)
     return (round(u, 3), round(v, 3))
+
+
+# Archived upper winds for the built-in scenarios (scripts/fetch_scenario_winds.py): NOAA GFS
+# 0.25 deg at the date and place of the real event each scenario is set on
+SCENARIO_WINDS_PATH = Path(__file__).resolve().parent.parent / "data" / "scenario_winds.json"
+_SCENARIO_WINDS: dict = json.loads(SCENARIO_WINDS_PATH.read_text())["scenarios"]
+
+
+def _archived_wind(scenario_id: str) -> dict:
+    """cached_wind and wind_label for a built-in scenario, from its archived profile."""
+    entry = _SCENARIO_WINDS[scenario_id]
+    raw = [(alt_m, speed, dir_from) for _lvl, alt_m, speed, dir_from in entry["layers"]]
+    return {"cached_wind": _make_wind_layers(raw), "wind_label": entry["label"]}
 
 
 def _make_wind_layers(raw: list[tuple[float, float, float]]) -> list[WindLayer]:
@@ -445,20 +463,7 @@ SCENARIOS: dict[str, ScenarioDefinition] = {
                 bearing=10.0,
             ),
         ),
-        cached_wind=_make_wind_layers(
-            [
-                (110.0, 9.5, 95.0),
-                (1457.0, 11.2, 102.0),
-                (3012.0, 13.0, 130.0),
-                (5574.0, 21.5, 228.0),
-                (9164.0, 38.0, 248.0),
-                (10363.0, 45.5, 252.0),
-                (11784.0, 48.0, 254.0),
-                (16180.0, 31.0, 258.0),
-                (20576.0, 18.0, 265.0),
-                (30900.0, 24.0, 92.0),
-            ]
-        ),
+        **_archived_wind("caribbean_breakup"),
         flights=_build_flights_from_specs(_CARIBBEAN_FLIGHT_SPECS),
     ),
     "iberian_reentry": ScenarioDefinition(
@@ -483,20 +488,7 @@ SCENARIOS: dict[str, ScenarioDefinition] = {
                 bearing=-8.0,
             ),
         ),
-        cached_wind=_make_wind_layers(
-            [
-                (110.0, 6.2, 240.0),
-                (1457.0, 11.8, 252.0),
-                (3012.0, 17.5, 260.0),
-                (5574.0, 26.0, 265.0),
-                (9164.0, 39.5, 268.0),
-                (10363.0, 43.0, 270.0),
-                (11784.0, 41.0, 272.0),
-                (16180.0, 28.0, 268.0),
-                (20576.0, 19.5, 262.0),
-                (30900.0, 22.0, 255.0),
-            ]
-        ),
+        **_archived_wind("iberian_reentry"),
         flights=_build_flights_from_specs(_IBERIAN_FLIGHT_SPECS),
         survival_by_class=(0.9, 0.5, 0.15, 0.0),
     ),
@@ -521,20 +513,7 @@ SCENARIOS: dict[str, ScenarioDefinition] = {
                 bearing=12.0,
             ),
         ),
-        cached_wind=_make_wind_layers(
-            [
-                (110.0, 8.0, 110.0),
-                (1457.0, 12.5, 225.0),
-                (3012.0, 19.0, 250.0),
-                (5574.0, 28.0, 262.0),
-                (9164.0, 42.0, 265.0),
-                (10363.0, 47.0, 266.0),
-                (11784.0, 44.5, 268.0),
-                (16180.0, 30.0, 264.0),
-                (20576.0, 17.5, 260.0),
-                (30900.0, 21.0, 88.0),
-            ]
-        ),
+        **_archived_wind("cape_canaveral_abort"),
         flights=_build_flights_from_specs(_CAPE_FLIGHT_SPECS),
     ),
 }
@@ -578,7 +557,7 @@ def fetch_live_wind_profile(scenario_id: str) -> tuple[list[WindLayer], str]:
             return _make_wind_layers(raw), "open-meteo-live"
     except Exception:
         pass
-    return list(scenario.cached_wind), "builtin-wind-profile"
+    return list(scenario.cached_wind), scenario.wind_label
 
 
 # Climb time when the scenario has no pad to start from: the climb starts up-track instead
@@ -837,7 +816,8 @@ def fetch_live_wind_at_coords(lat: float, lon: float) -> tuple[list[WindLayer], 
             return layers, "open-meteo-live"
     except Exception:
         pass
-    return list(SCENARIOS["iberian_reentry"].cached_wind), "cached-jet-profile"
+    iberia = SCENARIOS["iberian_reentry"]
+    return list(iberia.cached_wind), iberia.wind_label
 
 
 def build_custom_scenario(
@@ -868,6 +848,7 @@ def build_custom_scenario(
             ),
         ),
         cached_wind=list(SCENARIOS["iberian_reentry"].cached_wind),
+        wind_label=SCENARIOS["iberian_reentry"].wind_label,
         flights=[],
     )
 
@@ -913,6 +894,7 @@ def build_tracked_reentry_scenario(
             }
         ),
         cached_wind=list(iberia.cached_wind),
+        wind_label=iberia.wind_label,
         flights=[],
         survival_by_class=iberia.survival_by_class,
     )

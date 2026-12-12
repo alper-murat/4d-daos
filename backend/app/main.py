@@ -200,7 +200,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
             wind_profile, wind_source = fetch_live_wind_at_coords(lat, lon)
         else:
             wind_profile = list(scenario.cached_wind)
-            wind_source = "cached-jet-profile"
+            wind_source = scenario.wind_label
         flights_override, flight_source = global_traffic_cache.extract_corridor_flights(
             lat, lon, max_flights=90, allow_synthetic_fallback=True
         )
@@ -218,7 +218,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
             wind_profile, wind_source = fetch_live_wind_at_coords(lat, lon)
         else:
             wind_profile = list(scenario.cached_wind)
-            wind_source = "cached-jet-profile"
+            wind_source = scenario.wind_label
         flights_override, flight_source = global_traffic_cache.extract_corridor_flights(
             lat, lon, max_flights=90, allow_synthetic_fallback=True
         )
@@ -228,7 +228,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
             wind_profile, wind_source = fetch_live_wind_profile(req.scenario_id)
         else:
             wind_profile = list(scenario.cached_wind)
-            wind_source = "builtin-wind-profile"
+            wind_source = scenario.wind_label
 
         if req.use_live_flights:
             flights_override, flight_source = global_traffic_cache.extract_corridor_flights(

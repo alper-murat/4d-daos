@@ -58,6 +58,7 @@ import { ascentFrame, ascentPath } from "../utils/ascentFx";
 import { footprintFrame } from "../utils/footprintFx";
 import { dashRing, hazardArea } from "../utils/hazardArea";
 import { windFlowFrame, type WindStreak } from "../utils/windFlow";
+import { reentryWindowFrame } from "../utils/reentryWindowFx";
 import { conflictLines, decisionFrame, decisionTag, type ConflictSeg, type FiledGhost } from "../utils/rerouteFx";
 import { SENSOR_INFO, sensorFrame, type SensorFan, type SensorPath, type SensorSite } from "../utils/sensorFx";
 import { fmtMiss, fmtSimTime, nearMissKept, nearMissPlanText } from "../utils/nearMiss";
@@ -2375,53 +2376,63 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       );
     }
 
-    // 7b. Reentry window: the stretch of ground track where the breakup can happen.
-    // Lavender so it does not read as a reroute (amber) or a closure (red), and drawn
-    // over the hazard volumes, which would otherwise hide the part of the track inside them.
+    // 7b. Reentry window: the stretch of ground track where the breakup can happen, closing in
+    // as the breakup is seen (utils/reentryWindowFx.ts). Lavender so it does not read as a
+    // reroute (amber) or a closure (red), and drawn over the hazard volumes, which would
+    // otherwise hide the part of the track inside them.
     const rw = sim.reentry_window;
     if (rw && rw.half_width_min > 0 && rw.track_lonlat.length === 3) {
-      const trackPts = rw.track_lonlat.map(
-        ([lon, lat]) => [lon, lat, 600 * verticalScale] as [number, number, number]
-      );
-      const [, nominal, latest] = trackPts;
+      const wf = reentryWindowFrame(rw, currentTimeMin, 600 * verticalScale);
       const onTop = { depthCompare: "always" as const };
-      // deck.gl's default font atlas is ASCII only
-      // After the re-plan the window has collapsed to the breakup seen: say so, and fade the window
-      const seen = rw.replan_min !== null && currentTimeMin >= rw.replan_min;
-      const windowLabel = seen
-        ? `Breakup seen here at T+${rw.observed_breakup_min} min: closures re-issued`
-        : `Breakup window T+0 to T+${Math.round(rw.closes_min)} min, +/-${Math.round(
-            rw.along_track_km
-          ).toLocaleString("en-US")} km`;
-      const windowAlpha = seen ? 0.35 : 1;
       layers.push(
         new PathLayer<[number, number, number][]>({
-          id: "reentry-window-corridor",
-          data: [trackPts],
+          id: "reentry-window-ruled-out",
+          data: wf.ruledOut ? [wf.ruledOut] : [],
           pickable: false,
           widthUnits: "pixels",
           getPath: (d) => d,
-          getColor: [196, 181, 253, Math.round(40 * windowAlpha)],
-          updateTriggers: { getColor: [windowAlpha] },
+          getColor: [196, 181, 253, 80],
+          getWidth: 1.5,
+          parameters: onTop,
+        }),
+        new PathLayer<[number, number, number][]>({
+          id: "reentry-window-corridor",
+          data: wf.open ? [wf.open] : [],
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [196, 181, 253, 40],
           getWidth: 14,
           capRounded: true,
           parameters: onTop,
         }),
         new PathLayer<[number, number, number][]>({
           id: "reentry-window-track",
-          data: [trackPts],
+          data: wf.open ? [wf.open] : [],
           pickable: false,
           widthUnits: "pixels",
           getPath: (d) => d,
-          getColor: [196, 181, 253, Math.round(235 * windowAlpha)],
-          updateTriggers: { getColor: [windowAlpha] },
+          getColor: [196, 181, 253, 235],
           getWidth: 2.5,
+          parameters: onTop,
+        }),
+        new ScatterplotLayer<{ position: [number, number, number]; k: number }>({
+          id: "reentry-window-pulse",
+          data: wf.pulse ? [wf.pulse] : [],
+          pickable: false,
+          radiusUnits: "pixels",
+          lineWidthUnits: "pixels",
+          filled: false,
+          stroked: true,
+          getPosition: (d) => d.position,
+          getRadius: (d) => 6 + 54 * Math.sqrt(d.k),
+          getLineWidth: (d) => 2.5 * (1 - d.k) + 0.5,
+          getLineColor: (d) => [221, 214, 254, Math.round(230 * (1 - d.k))],
           parameters: onTop,
         }),
         new ScatterplotLayer<[number, number, number]>({
           id: "reentry-window-ends",
-          // Once seen, mark the breakup point instead of the window's ends
-          data: seen ? [nominal] : [trackPts[0], latest],
+          data: wf.ends,
           pickable: false,
           radiusUnits: "pixels",
           getPosition: (d) => d,
@@ -2432,7 +2443,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         new TextLayer<{ position: [number, number, number]; text: string }>({
           id: "reentry-window-label",
           // Under the breakup marker: the window ends are often off-screen
-          data: [{ position: nominal, text: windowLabel }],
+          data: [wf.label],
           pickable: false,
           getPosition: (d) => d.position,
           getText: (d) => d.text,

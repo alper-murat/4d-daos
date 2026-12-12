@@ -11,6 +11,7 @@ import {
   buildOrbitRingSegments,
   buildSpaceMotionTrail,
   createGlobeVisibilityTester,
+  ORBIT_VISUAL_EXAGGERATION,
   propagateSpaceObject,
   SPACE_CATALOG,
   type OrbitRingPath,
@@ -37,6 +38,7 @@ import {
   type MeteorFragment,
 } from "../utils/meteorGraphics";
 import { slicesByBand } from "../closure";
+import type { CloudPoint } from "../breakup";
 import type {
   ConjunctionAlert,
   FlightPathResult,
@@ -348,6 +350,7 @@ function applyProjectionAndAtmosphere(
 }
 
 export interface CameraCommand {
+  center?: [number, number];
   pitch?: number;
   bearing?: number;
   zoom?: number;
@@ -393,6 +396,15 @@ interface MapViewportProps {
   insetRight: number;
   /** Tracked reentry: the ground track flown during its whole reentry window */
   watchTrack?: WatchTrack | null;
+  /** Breakup in orbit: fragments still up, and the parent's orbit, at the scrubbed time */
+  breakupCloud?: BreakupCloudView | null;
+}
+
+export interface BreakupCloudView {
+  points: CloudPoint[];
+  ring: [number, number, number][];
+  breakupLonLat: [number, number];
+  altKm: number;
 }
 
 interface HoverInfo {
@@ -587,6 +599,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   insetLeft,
   insetRight,
   watchTrack,
+  breakupCloud,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -844,6 +857,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     if (cameraCommand.pitch !== undefined) opts.pitch = cameraCommand.pitch;
     if (cameraCommand.bearing !== undefined) opts.bearing = cameraCommand.bearing;
     if (cameraCommand.zoom !== undefined) opts.zoom = cameraCommand.zoom;
+    if (cameraCommand.center !== undefined) opts.center = cameraCommand.center;
 
     if ((cameraCommand.duration ?? 0) === 0) {
       map.jumpTo(opts);
@@ -1858,8 +1872,17 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         rwT?.opens_utc != null
           ? new Date(new Date(rwT.opens_utc).getTime() + rwT.nominal_min * 60000)
           : null;
-      const halfH = half / 60;
-      const spanText = halfH < 48 ? `${Math.round(halfH)} h` : `${(halfH / 24).toFixed(1)} days`;
+      // Breakup fragments can come down minutes after the breakup: their windows are seconds wide
+      const rawHalf = watchTrack.window_half_min;
+      const halfH = rawHalf / 60;
+      const spanText =
+        rawHalf < 1
+          ? `${Math.max(1, Math.round(rawHalf * 60))} s`
+          : rawHalf < 90
+          ? `${Math.round(rawHalf)} min`
+          : halfH < 48
+          ? `${Math.round(halfH)} h`
+          : `${(halfH / 24).toFixed(1)} days`;
       // "17 Dec 16:37 UTC"; the year is left out
       const whenText = nominalUtc
         ? `${nominalUtc.toUTCString().slice(5, 11)} ${nominalUtc.toUTCString().slice(17, 22)} UTC +/-${spanText}`
@@ -2578,6 +2601,91 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       }
     }
 
+    // 12. Breakup in orbit: the fragments still up, drawn on the globe (and the zoomed-out map)
+    // at the same visual altitude scale as the space layer, with the parent's orbit through them.
+    if (breakupCloud && (isGlobeMode || mapZoom <= 4.1)) {
+      const toVis = (altKm: number) => altKm * 1000 * ORBIT_VISUAL_EXAGGERATION;
+      const ringSegs: [number, number, number][][] = [];
+      let cur: [number, number, number][] = [];
+      let prevLon: number | null = null;
+      for (const [lon, lat, alt] of breakupCloud.ring) {
+        const z = toVis(alt);
+        const visible = !globeVisible || globeVisible(lon, lat, z);
+        if (!visible || (prevLon !== null && Math.abs(lon - prevLon) > 180)) {
+          if (cur.length > 1) ringSegs.push(cur);
+          cur = [];
+        }
+        prevLon = lon;
+        if (visible) cur.push([lon, lat, z]);
+      }
+      if (cur.length > 1) ringSegs.push(cur);
+
+      const dots = breakupCloud.points
+        .map((pt) => ({ ...pt, z: toVis(pt.altKm) }))
+        .filter((pt) => !globeVisible || globeVisible(pt.lon, pt.lat, pt.z));
+      const [bLon, bLat] = breakupCloud.breakupLonLat;
+      const bZ = toVis(breakupCloud.altKm);
+      const markerVisible = !globeVisible || globeVisible(bLon, bLat, bZ);
+
+      layers.push(
+        new PathLayer<[number, number, number][]>({
+          id: "breakup-parent-orbit",
+          data: ringSegs,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [251, 146, 60, 90],
+          getWidth: 1.2,
+        }),
+        new ScatterplotLayer<CloudPoint & { z: number }>({
+          id: "breakup-fragments",
+          data: dots,
+          pickable: false,
+          radiusUnits: "pixels",
+          getPosition: (d) => [d.lon, d.lat, d.z],
+          // 10 cm to 2.5 m: 1.6 to 3.3 px
+          getRadius: (d) => 1.6 + 1.2 * Math.log10(Math.max(1, d.sizeCm / 10)),
+          getFillColor: [251, 146, 60, 225],
+          updateTriggers: { getPosition: [breakupCloud] },
+          parameters: { depthCompare: "always" as const },
+        })
+      );
+      if (markerVisible) {
+        layers.push(
+          new ScatterplotLayer<{ position: [number, number, number] }>({
+            id: "breakup-point",
+            data: [{ position: [bLon, bLat, bZ] }],
+            pickable: false,
+            radiusUnits: "pixels",
+            getPosition: (d) => d.position,
+            getRadius: 6,
+            filled: false,
+            stroked: true,
+            lineWidthUnits: "pixels",
+            getLineWidth: 1.5,
+            getLineColor: [236, 236, 238, 220],
+            parameters: { depthCompare: "always" as const },
+          }),
+          new TextLayer<{ position: [number, number, number]; text: string }>({
+            id: "breakup-point-label",
+            data: [{ position: [bLon, bLat, bZ], text: "Breakup in orbit" }],
+            pickable: false,
+            getPosition: (d) => d.position,
+            getText: (d) => d.text,
+            getSize: 11,
+            getColor: [236, 236, 238, 235],
+            getTextAnchor: "start",
+            getPixelOffset: [10, -10],
+            fontFamily: "Inter, system-ui, sans-serif",
+            background: true,
+            getBackgroundColor: [17, 18, 21, 215],
+            backgroundPadding: [4, 2],
+            parameters: { depthCompare: "always" as const },
+          })
+        );
+      }
+    }
+
     overlayRef.current.setProps({ layers: layers as never[] });
   }, [
     sim,
@@ -2604,6 +2712,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     conjunction,
     spotlight,
     watchTrack,
+    breakupCloud,
   ]);
 
   return (

@@ -1,15 +1,20 @@
 import React, { useState } from "react";
 import { Crosshair, PanelLeftClose, RefreshCw } from "lucide-react";
 import type {
+  BreakupEventKey,
   EngineMode,
+  OrbitalBreakup,
   SensorLocks,
   SimulationRequest,
   SimulationResponse,
   WatchlistResponse,
 } from "../types";
 import { WatchlistTab, fmtSpan, fmtUtc } from "./WatchlistTab";
+import { BreakupTab } from "./BreakupTab";
+import { type CloudModel, FRAGMENT_ID_BASE } from "../breakup";
 
-type ControlTab = "setup" | "whatif" | "bands" | "reentries";
+type ControlTab = "setup" | "whatif" | "bands" | "space";
+type SpaceView = "reentries" | "breakup";
 
 interface ControlPanelProps {
   request: SimulationRequest;
@@ -36,6 +41,16 @@ interface ControlPanelProps {
   watchlist: WatchlistResponse | null;
   watchlistError: string | null;
   onPlanTracked: (noradId: number) => void;
+  breakup: OrbitalBreakup | null;
+  breakupModel: CloudModel | null;
+  breakupLoading: boolean;
+  breakupError: string | null;
+  onRunBreakup: (event: BreakupEventKey, altKm: number) => void;
+  onClearBreakup: () => void;
+  breakupP: number;
+  onScrubBreakup: (p: number) => void;
+  breakupPlaying: boolean;
+  onToggleBreakupPlay: () => void;
 }
 
 const SENSOR_CHIPS: [keyof SensorLocks, string][] = [
@@ -122,8 +137,19 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   watchlist,
   watchlistError,
   onPlanTracked,
+  breakup,
+  breakupModel,
+  breakupLoading,
+  breakupError,
+  onRunBreakup,
+  onClearBreakup,
+  breakupP,
+  onScrubBreakup,
+  breakupPlaying,
+  onToggleBreakupPlay,
 }) => {
   const [tab, setTab] = useState<ControlTab>("setup");
+  const [spaceView, setSpaceView] = useState<SpaceView>("reentries");
   const metrics = sim?.engine_metrics;
   const lockedCount = SENSOR_CHIPS.filter(([key]) => sensors[key]).length;
   const snappedMin = Math.max(0, Math.min(60, Math.floor(currentTimeMin / 2) * 2));
@@ -143,6 +169,14 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     request.scenario_id === "tracked_reentry"
       ? watchlist?.entries.find((e) => e.norad_id === request.tracked_norad_id) ?? null
       : null;
+  const trackedFragment =
+    request.scenario_id === "tracked_reentry" && (request.tracked_norad_id ?? 0) >= FRAGMENT_ID_BASE
+      ? breakup?.first_reentries.find((r) => r.id === request.tracked_norad_id) ?? null
+      : null;
+  const requestedLead = request.reentry_lead_min ?? 15;
+  // A fragment that comes down soon after its breakup can't be forecast further ahead than that
+  const leadCapped =
+    trackedFragment !== null && reentryWindow !== null && requestedLead > 0 && reentryWindow.lead_min < requestedLead;
 
   return (
     <aside className="left-rail glass-panel">
@@ -167,11 +201,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           Bands
         </button>
         <button
-          className={tab === "reentries" ? "on" : ""}
-          onClick={() => setTab("reentries")}
-          title="Tracked objects in decaying orbits"
+          className={tab === "space" ? "on" : ""}
+          onClick={() => setTab("space")}
+          title="Objects in decaying orbits, and breakups in orbit"
         >
-          Reentries
+          Space
         </button>
       </nav>
 
@@ -217,6 +251,19 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
           {isReentry && (
             <section className="panel-section">
+              {trackedFragment && (
+                <p className="note">
+                  <strong>{trackedFragment.name}</strong> is a fragment of the breakup in orbit. It comes down{" "}
+                  {trackedFragment.hours_after_breakup < 1
+                    ? `${fmtMin(Math.round(trackedFragment.hours_after_breakup * 600) / 10)} min`
+                    : fmtSpan(trackedFragment.hours_after_breakup)}{" "}
+                  after it, at {fmtUtc(trackedFragment.reentry_utc)}: this is the plan for that descent.
+                  {leadCapped &&
+                    ` That is too soon to forecast it ${requestedLead} min ahead: the plan is made at the breakup, ${fmtMin(
+                      Math.round(reentryWindow!.lead_min * 10) / 10
+                    )} min before.`}
+                </p>
+              )}
               {trackedEntry && (
                 <p className="note">
                   <strong>{trackedEntry.name}</strong> comes down {fmtUtc(trackedEntry.reentry_utc)} ±{" "}
@@ -501,13 +548,46 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           </div>
         </section>
       )}
-      {tab === "reentries" && (
-        <WatchlistTab
-          watchlist={watchlist}
-          error={watchlistError}
-          selectedNorad={request.scenario_id === "tracked_reentry" ? request.tracked_norad_id : undefined}
-          onPlan={onPlanTracked}
-        />
+      {tab === "space" && (
+        <>
+          <div className="segmented full space-subtabs">
+            <button
+              className={`seg ${spaceView === "reentries" ? "on" : ""}`}
+              onClick={() => setSpaceView("reentries")}
+            >
+              Reentries
+            </button>
+            <button
+              className={`seg ${spaceView === "breakup" ? "on" : ""}`}
+              onClick={() => setSpaceView("breakup")}
+            >
+              Breakup cloud
+            </button>
+          </div>
+          {spaceView === "reentries" ? (
+            <WatchlistTab
+              watchlist={watchlist}
+              error={watchlistError}
+              selectedNorad={request.scenario_id === "tracked_reentry" ? request.tracked_norad_id : undefined}
+              onPlan={onPlanTracked}
+            />
+          ) : (
+            <BreakupTab
+              breakup={breakup}
+              model={breakupModel}
+              loading={breakupLoading}
+              error={breakupError}
+              onRun={onRunBreakup}
+              onClear={onClearBreakup}
+              timeP={breakupP}
+              onScrub={onScrubBreakup}
+              playing={breakupPlaying}
+              onTogglePlay={onToggleBreakupPlay}
+              selectedId={request.scenario_id === "tracked_reentry" ? request.tracked_norad_id : undefined}
+              onPlan={onPlanTracked}
+            />
+          )}
+        </>
       )}
     </aside>
   );

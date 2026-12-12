@@ -341,3 +341,67 @@ export interface ConjunctionAlert {
   assetPos: [number, number, number];
   arcPos: [number, number, number];
 }
+
+/** One tracked fragment of an orbital breakup (backend app/orbital_breakup.py) */
+export interface BreakupFragment {
+  id: number;
+  size_cm: number;
+  area_to_mass: number;
+  dv_ms: number;
+  /** Inclination, and node, argument of perigee and mean anomaly at the breakup (radians) */
+  inc: number;
+  raan0: number;
+  argp0: number;
+  m0: number;
+  /** Semi-major axis (km) and eccentricity at each of key_times_h */
+  a_km: number[];
+  e: number[];
+  /** Hours after the breakup it comes down; null if it stays up past the horizon */
+  decay_h: number | null;
+}
+
+export interface BreakupReentry {
+  id: number;
+  name: string;
+  size_cm: number;
+  reentry_utc: string;
+  hours_after_breakup: number;
+  window_half_h: number;
+  nominal_lat: number;
+  nominal_lon: number;
+  plannable: boolean;
+}
+
+export type BreakupEventKey = "asat" | "collision" | "explosion";
+
+export interface OrbitalBreakup {
+  event: BreakupEventKey;
+  label: string;
+  description: string;
+  kind: "collision" | "explosion";
+  parent_mass_kg: number;
+  projectile_mass_kg: number;
+  alt_km: number;
+  inclination_deg: number;
+  epoch_utc: string;
+  breakup_lat: number;
+  breakup_lon: number;
+  parent_raan_deg: number;
+  parent_u_deg: number;
+  fragment_count: number;
+  escaped_count: number;
+  min_size_cm: number;
+  median_dv_ms: number;
+  p90_dv_ms: number;
+  median_area_to_mass: number;
+  perigee_range_km: number[];
+  apogee_range_km: number[];
+  down_within_day: number;
+  down_within_month: number;
+  down_within_year: number;
+  key_times_h: number[];
+  fragments: BreakupFragment[];
+  /** [hours after breakup, fragments still in orbit] */
+  in_orbit: [number, number][];
+  first_reentries: BreakupReentry[];
+}

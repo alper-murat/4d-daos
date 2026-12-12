@@ -336,6 +336,70 @@ class WatchlistResponse(BaseModel):
     entries: list[WatchlistEntry]
 
 
+class BreakupFragment(BaseModel):
+    """One tracked fragment of an orbital breakup (app/orbital_breakup.py)."""
+
+    id: int
+    size_cm: float
+    area_to_mass: float
+    dv_ms: float
+    # Inclination, and node, argument of perigee and mean anomaly at the breakup (radians)
+    inc: float
+    raan0: float
+    argp0: float
+    m0: float
+    # Semi-major axis (km) and eccentricity at each of key_times_h
+    a_km: list[float]
+    e: list[float]
+    # Hours after the breakup it comes down; None if it stays up past the horizon
+    decay_h: float | None
+
+
+class BreakupReentry(BaseModel):
+    id: int
+    name: str
+    size_cm: float
+    reentry_utc: str
+    hours_after_breakup: float
+    window_half_h: float
+    nominal_lat: float
+    nominal_lon: float
+    plannable: bool
+
+
+class OrbitalBreakupResponse(BaseModel):
+    event: str
+    label: str
+    description: str
+    kind: Literal["collision", "explosion"]
+    parent_mass_kg: float
+    projectile_mass_kg: float
+    alt_km: float
+    inclination_deg: float
+    epoch_utc: str
+    breakup_lat: float
+    breakup_lon: float
+    # The parent's node at the breakup (deg) and where along its orbit it broke up
+    parent_raan_deg: float
+    parent_u_deg: float
+    fragment_count: int
+    escaped_count: int
+    min_size_cm: float
+    median_dv_ms: float
+    p90_dv_ms: float
+    median_area_to_mass: float
+    perigee_range_km: list[float]
+    apogee_range_km: list[float]
+    down_within_day: int
+    down_within_month: int
+    down_within_year: int
+    key_times_h: list[float]
+    fragments: list[BreakupFragment]
+    # [hours after breakup, fragments still in orbit]
+    in_orbit: list[list[float]]
+    first_reentries: list[BreakupReentry]
+
+
 class WatchTrackResponse(BaseModel):
     norad_id: int
     window_half_min: float

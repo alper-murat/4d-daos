@@ -29,6 +29,7 @@ from .models import (
     EngineMetrics,
     GlobalPlanesResponse,
     NotamResponse,
+    OrbitalBreakupResponse,
     ReentryWindow,
     SafetyCheck,
     ScenarioSummary,
@@ -93,6 +94,7 @@ def build_reentry_window(
             for lon, lat in zip(lons, lats)
         ],
     )
+from .orbital_breakup import EVENTS as BREAKUP_EVENTS, FRAGMENT_ID_BASE, breakup_service
 from .reentry_watch import reentry_watch, window_track
 from .space_catalog import space_catalog_cache
 from .traffic import evaluate_traffic_and_economics
@@ -129,6 +131,21 @@ app.add_middleware(
 )
 
 
+def _fmt_span_min(minutes: float) -> str:
+    if minutes < 90.0:
+        return f"{minutes:.0f} min"
+    if minutes < 48.0 * 60.0:
+        return f"{minutes / 60.0:.0f} h"
+    return f"{minutes / 1440.0:.1f} days"
+
+
+def _tracked_entry(object_id: int | None):
+    """A watchlist object, or a fragment of the most recent orbital breakup."""
+    if object_id is None:
+        return None
+    return breakup_service.get(object_id) or reentry_watch.get(object_id)
+
+
 def _run_simulation(req: SimulationRequest) -> SimulationResponse:
     return _plan(req)[0]
 
@@ -137,15 +154,18 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
     """Build the plan, and keep what it was built from for the independent check."""
     is_tracked = req.scenario_id == "tracked_reentry"
     tracked_entry = None
+    lead_min = req.reentry_lead_min
     is_custom = not is_tracked and (
         req.scenario_id == "custom_global"
         or (req.custom_breakup_lat is not None and req.custom_breakup_lon is not None)
     )
 
     if is_tracked:
-        entry = reentry_watch.get(req.tracked_norad_id) if req.tracked_norad_id is not None else None
+        entry = _tracked_entry(req.tracked_norad_id)
         if entry is None:
-            raise ValueError(f"NORAD {req.tracked_norad_id} is not on the reentry watchlist")
+            raise ValueError(
+                f"Object {req.tracked_norad_id} is not on the reentry watchlist or in the latest breakup"
+            )
         if not entry.plannable:
             raise ValueError(
                 f"{entry.elements.name}'s nominal final pass is at {entry.nominal_lat:.0f} deg "
@@ -153,6 +173,16 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
             )
         tracked_entry = entry
         lat, lon = entry.nominal_lat, entry.nominal_lon
+        # A plan can't be made before the prediction it rests on: for a breakup fragment, no
+        # earlier than the breakup
+        since_epoch_min = (entry.reentry_utc - entry.elements.epoch).total_seconds() / 60.0
+        lead_min = min(lead_min, round(since_epoch_min, 2))
+        subtitle = None
+        if entry.elements.norad_id >= FRAGMENT_ID_BASE:
+            subtitle = (
+                f"Fragment of an orbital breakup, down {_fmt_span_min(since_epoch_min)} after it "
+                f"({entry.reentry_utc.isoformat()[:16].replace('T', ' ')} UTC)"
+            )
         scenario = build_tracked_reentry_scenario(
             norad_id=entry.elements.norad_id,
             name=entry.elements.name,
@@ -161,6 +191,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
             heading_deg=entry.heading_deg,
             reentry_utc=entry.reentry_utc.isoformat(),
             window_half_h=entry.half_window_s / 3600.0,
+            subtitle=subtitle,
         )
         if req.use_live_wind:
             wind_profile, wind_source = fetch_live_wind_at_coords(lat, lon)
@@ -219,7 +250,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
     # dropped pin, as long as the inputs (e.g. live winds) are inside its calibrated range.
     is_reentry = scenario.summary.event_type == "reentry"
     reentry_window = (
-        build_reentry_window(scenario, req.reentry_lead_min, req.breakup_alt_km)
+        build_reentry_window(scenario, lead_min, req.breakup_alt_km)
         if is_reentry
         else None
     )
@@ -504,6 +535,18 @@ def get_live_space_catalog(force_refresh: bool = False) -> dict:
     return space_catalog_cache.get_catalog(force_refresh=force_refresh)
 
 
+@app.get("/api/orbital-breakup", response_model=OrbitalBreakupResponse)
+def get_orbital_breakup(
+    event: str = Query("asat"),
+    alt_km: float = Query(480.0, ge=300.0, le=1000.0),
+) -> dict:
+    """A breakup in orbit now: its tracked fragments, how the cloud spreads and decays, and the
+    first pieces to come down (plannable as tracked reentries)."""
+    if event not in BREAKUP_EVENTS:
+        raise HTTPException(status_code=400, detail=f"Unknown breakup event: {event}")
+    return breakup_service.run(event, alt_km)
+
+
 @app.get("/api/reentry/watchlist", response_model=WatchlistResponse)
 def get_reentry_watchlist() -> dict:
     """Tracked objects in decaying orbits and their estimated reentries (app/reentry_watch.py)."""
@@ -513,7 +556,7 @@ def get_reentry_watchlist() -> dict:
 @app.get("/api/reentry/watchlist/{norad_id}/track", response_model=WatchTrackResponse)
 def get_reentry_track(norad_id: int) -> dict:
     """The ground track the object flies during its reentry window."""
-    entry = reentry_watch.get(norad_id)
+    entry = _tracked_entry(norad_id)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"NORAD {norad_id} is not on the watchlist")
     return {

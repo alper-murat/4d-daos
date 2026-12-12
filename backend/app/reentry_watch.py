@@ -250,8 +250,11 @@ def ground_point(track: DecayTrack, s: float) -> tuple[float, float]:
     """Sub-satellite (lat, lon) in degrees, s seconds after the element epoch.
 
     Past the last sample it carries on at the last sample's rates (the window can run past
-    the nominal reentry: the object may stay up longer than estimated).
+    the nominal reentry: the object may stay up longer than estimated). Tracks of breakup
+    fragments (app/orbital_breakup.py) bring their own propagation.
     """
+    if not isinstance(track, DecayTrack):
+        return track.point(s)
     ts = track.t_s
     if s >= ts[-1]:
         u_dot, raan_dot = _rates(track.h_km[-1], math.cos(track.inclination_rad))

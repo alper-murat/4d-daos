@@ -10,6 +10,7 @@ import {
   fetchGlobalPlanes,
   fetchLiveSpaceCatalog,
   fetchNotam,
+  fetchOrbitalBreakup,
   fetchReentryWatchlist,
   fetchSurrogateValidation,
   fetchWatchTrack,
@@ -18,6 +19,7 @@ import {
 } from "./api";
 import { AnalyticsPanel, type SafetyState } from "./components/AnalyticsPanel";
 import { closedShareAt } from "./closure";
+import { cloudPositions, parentRing, prepareCloud, sliderToHours } from "./breakup";
 import { CameraDock } from "./components/CameraDock";
 import { ControlPanel } from "./components/ControlPanel";
 import { HotkeysModal } from "./components/HotkeysModal";
@@ -36,9 +38,11 @@ import {
   type SpaceObject,
 } from "./utils/spaceOrbits";
 import type {
+  BreakupEventKey,
   ConjunctionAlert,
   GlobalPlaneTuple,
   NotamResponse,
+  OrbitalBreakup,
   ScenarioId,
   SensorLocks,
   SimulationRequest,
@@ -377,6 +381,99 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!selectedCallsign) setFollowFlight(false);
   }, [selectedCallsign]);
+
+  // Breakup in orbit: the fragment cloud, played on a log time scale from the breakup to a year
+  const [breakup, setBreakup] = useState<OrbitalBreakup | null>(null);
+  const [breakupLoading, setBreakupLoading] = useState<boolean>(false);
+  const [breakupError, setBreakupError] = useState<string | null>(null);
+  const [breakupP, setBreakupP] = useState<number>(0);
+  const [breakupPlaying, setBreakupPlaying] = useState<boolean>(false);
+  const breakupCtrlRef = useRef<AbortController | null>(null);
+  const breakupShownRef = useRef<boolean>(false);
+
+  const handleRunBreakup = useCallback(async (event: BreakupEventKey, altKm: number) => {
+    breakupCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    breakupCtrlRef.current = ctrl;
+    setBreakupLoading(true);
+    setBreakupError(null);
+    try {
+      const res = await fetchOrbitalBreakup(event, altKm, ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      const first = !breakupShownRef.current;
+      breakupShownRef.current = true;
+      setBreakup(res);
+      setBreakupP(0);
+      setBreakupPlaying(true);
+      if (first) {
+        // Out to the globe, over the breakup
+        setSpotlight(false);
+        setCameraPitch(0);
+        setCameraBearing(0);
+        setCameraCommand((prev) => ({
+          center: [res.breakup_lon, res.breakup_lat],
+          zoom: 1.6,
+          pitch: 0,
+          bearing: 0,
+          duration: 1800,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      }
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") setBreakupError((err as Error).message);
+    } finally {
+      if (breakupCtrlRef.current === ctrl) setBreakupLoading(false);
+    }
+  }, []);
+
+  const handleClearBreakup = useCallback(() => {
+    breakupCtrlRef.current?.abort();
+    breakupShownRef.current = false;
+    setBreakup(null);
+    setBreakupPlaying(false);
+    setBreakupP(0);
+    setBreakupLoading(false);
+  }, []);
+
+  const handleToggleBreakupPlay = useCallback(() => {
+    if (!breakupPlaying && breakupP >= 1) setBreakupP(0);
+    setBreakupPlaying(!breakupPlaying);
+  }, [breakupPlaying, breakupP]);
+
+  const handleScrubBreakup = useCallback((p: number) => {
+    setBreakupPlaying(false);
+    setBreakupP(Math.max(0, Math.min(1, p)));
+  }, []);
+
+  // A year in 25 seconds
+  useEffect(() => {
+    if (!breakupPlaying) return;
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      setBreakupP((p) => Math.min(1, p + dt / 25));
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [breakupPlaying]);
+  useEffect(() => {
+    if (breakupPlaying && breakupP >= 1) setBreakupPlaying(false);
+  }, [breakupPlaying, breakupP]);
+
+  const breakupModel = useMemo(() => (breakup ? prepareCloud(breakup) : null), [breakup]);
+  const breakupHours = sliderToHours(breakupP);
+  const breakupCloud = useMemo(() => {
+    if (!breakup || !breakupModel) return null;
+    return {
+      points: cloudPositions(breakupModel, breakupHours),
+      ring: parentRing(breakupModel, breakupHours),
+      breakupLonLat: [breakup.breakup_lon, breakup.breakup_lat] as [number, number],
+      altKm: breakup.alt_km,
+    };
+  }, [breakup, breakupModel, breakupHours]);
 
   // Global keyboard shortcuts (Space, 1/2/3, H, F, G, S, A, C, Escape)
   useEffect(() => {
@@ -874,6 +971,7 @@ export const App: React.FC = () => {
         pdamGhostObjects={pdamGhostObjects}
         spotlight={spotlight}
         watchTrack={spotlight ? null : watchTrack}
+        breakupCloud={spotlight ? null : breakupCloud}
         insetLeft={leftOpen ? 282 : 0}
         insetRight={rightOpen ? 310 : 0}
       />
@@ -886,6 +984,8 @@ export const App: React.FC = () => {
         trackedName={
           request.scenario_id === "tracked_reentry"
             ? watchlist?.entries.find((e) => e.norad_id === request.tracked_norad_id)?.name ??
+              breakup?.first_reentries.find((r) => r.id === request.tracked_norad_id)?.name ??
+              (sim?.scenario.event_type === "reentry" ? sim.scenario.name.split(" · ")[0] : undefined) ??
               `NORAD ${request.tracked_norad_id}`
             : undefined
         }
@@ -1083,6 +1183,16 @@ export const App: React.FC = () => {
           watchlist={watchlist}
           watchlistError={watchlistError}
           onPlanTracked={handlePlanTracked}
+          breakup={breakup}
+          breakupModel={breakupModel}
+          breakupLoading={breakupLoading}
+          breakupError={breakupError}
+          onRunBreakup={handleRunBreakup}
+          onClearBreakup={handleClearBreakup}
+          breakupP={breakupP}
+          onScrubBreakup={handleScrubBreakup}
+          breakupPlaying={breakupPlaying}
+          onToggleBreakupPlay={handleToggleBreakupPlay}
         />
       ) : (
         <button
@@ -1238,6 +1348,12 @@ export const App: React.FC = () => {
             <span className="legend-item" title="Every pass it flies in its reentry window; it can come down on any of them">
               <span className="legend-line" />
               Passes in its reentry window
+            </span>
+          )}
+          {isGlobeMode && breakupCloud && !spotlight && (
+            <span className="legend-item" title="Fragments of the breakup still in orbit, and the orbit it happened in">
+              <span className="legend-dot" style={{ background: "#fb923c" }} />
+              Breakup fragments
             </span>
           )}
           {isGlobeMode && showSpaceLayer && (

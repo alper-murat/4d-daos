@@ -787,6 +787,7 @@ def build_tracked_reentry_scenario(
     heading_deg: float,
     reentry_utc: str,
     window_half_h: float,
+    subtitle: str | None = None,
 ) -> ScenarioDefinition:
     """The final pass of a watchlist object, planned as if it comes down at the nominal time.
 
@@ -799,7 +800,8 @@ def build_tracked_reentry_scenario(
             update={
                 "scenario_id": "tracked_reentry",
                 "name": f"{name} · Tracked Reentry",
-                "subtitle": (
+                "subtitle": subtitle
+                or (
                     f"NORAD {norad_id}: final pass at the nominal reentry time from its decay "
                     f"estimate ({reentry_utc[:16].replace('T', ' ')} UTC +/- {window_half_h:.0f} h)"
                 ),

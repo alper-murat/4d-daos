@@ -1557,3 +1557,68 @@ input[type="range"]::-moz-range-thumb {
   height: 10px;
   background: #c4b5fd;
 }
+
+/* Orbital breakup tab */
+.space-subtabs {
+  margin: 0 12px 10px;
+}
+.breakup-time {
+  font-size: 12px;
+}
+.breakup-scrubber {
+  margin: 2px 0 4px;
+}
+.kv-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 10px;
+  row-gap: 3px;
+  font-size: 11.5px;
+}
+.chart-label {
+  margin-top: 6px;
+}
+.chart-legend {
+  display: flex;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.chart-legend .legend-dot {
+  width: 8px;
+  height: 8px;
+}
+.chart-wrap {
+  position: relative;
+  width: 100%;
+}
+.chart-tick {
+  font-size: 9.5px;
+  fill: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.chart-tip {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  margin-top: -4px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: var(--bg-card-hover);
+  border: 1px solid var(--border-strong);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 5;
+}
+.nowrap {
+  white-space: nowrap;
+}
+.chart-foot {
+  margin-top: 2px;
+  line-height: 1.35;
+}
+.chart-units {
+  margin-left: auto;
+}

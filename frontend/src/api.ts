@@ -1,6 +1,7 @@
 import type {
   GlobalPlanesResponse,
   NotamResponse,
+  OrbitalBreakup,
   SafetyCheck,
   SimulationRequest,
   SimulationResponse,
@@ -105,6 +106,19 @@ export async function fetchWatchTrack(noradId: number, signal?: AbortSignal): Pr
   const res = await fetch(`${API_BASE}/reentry/watchlist/${noradId}/track`, { signal });
   if (!res.ok) {
     throw new Error(`Ground track fetch failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchOrbitalBreakup(
+  event: string,
+  altKm: number,
+  signal?: AbortSignal
+): Promise<OrbitalBreakup> {
+  const q = new URLSearchParams({ event, alt_km: String(altKm) });
+  const res = await fetch(`${API_BASE}/orbital-breakup?${q}`, { signal });
+  if (!res.ok) {
+    throw new Error(`Breakup simulation failed (${res.status})`);
   }
   return res.json();
 }

@@ -2,7 +2,7 @@
  "source": "NOAA GFS 0.25 deg, archived by the Open-Meteo Historical Forecast API",
  "api": "https://historical-forecast-api.open-meteo.com/v1/forecast",
  "model": "gfs_global",
- "fetched_utc": "2026-12-12T12:36Z",
+ "fetched_utc": "2026-12-12T14:13Z",
  "scenarios": {
   "caribbean_breakup": {
    "event": "Starship Flight 7: liftoff 22:37 UTC, telemetry lost at T+8:27, debris over the Turks and Caicos",
@@ -44,6 +44,27 @@
     ["100hPa", 16527.5, 23.64, 243.4],
     ["50hPa", 20551.7, 4.76, 248.0],
     ["10hPa", 30869.6, 8.01, 163.0]
+   ]
+  },
+  "starship_flight8": {
+   "event": "Starship Flight 8: flight termination at T+9:35 (23:40:06 UTC) at ~131 km; debris reached the airspace over the southern Bahamas minutes later and was recovered near Ragged Island",
+   "time_utc": "2025-03-06T23:44Z",
+   "lat": 22.2,
+   "lon": -75.7,
+   "grid_lat": 22.1998,
+   "grid_lon": -75.7031,
+   "label": "gfs-archive-2025-03-06T23:44Z",
+   "layers": [
+    ["1000hPa", 121.0, 8.05, 335.0],
+    ["850hPa", 1521.0, 11.33, 284.0],
+    ["700hPa", 3149.0, 8.95, 298.0],
+    ["500hPa", 5847.0, 13.13, 294.0],
+    ["300hPa", 9601.6, 34.46, 318.0],
+    ["250hPa", 10847.6, 29.12, 286.0],
+    ["200hPa", 12314.0, 36.11, 279.0],
+    ["100hPa", 16554.2, 15.73, 306.0],
+    ["50hPa", 20600.0, 6.75, 110.0],
+    ["10hPa", 30797.1, 11.74, 277.0]
    ]
   },
   "iberian_reentry": {

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 import numpy as np
@@ -13,6 +14,7 @@ from app.airspace import (
     BAND_INDEX,
     BASE_MARGIN_KM,
     FL_BANDS,
+    MC_MARGIN_PATH,
     build_4d_hazard_slices,
     compute_band_reopen_schedule,
     mc_margins,
@@ -1138,6 +1140,52 @@ def test_volume_hours_cover_the_same_hour_as_the_static_closure() -> None:
         props = feat["properties"]
         if "valid_from_min" in props:
             assert props["valid_to_min"] > props["valid_from_min"]
+
+
+def test_starship_flight8_replay_breaks_up_past_apogee_and_lands_in_the_southern_bahamas() -> None:
+    """The replay's breakup state is Flight 8's last telemetry (T+9:30: 133 km, 20,378 km/h,
+    falling from a 146 km apogee) coasted to the flight termination at T+9:35, and its debris
+    comes down by Ragged Island, where Flight 8's was recovered."""
+    import math
+
+    from app.physics import effective_gravity
+
+    s = SCENARIOS["starship_flight8"].summary
+    # The fall from apogee whose speed at 133 km is the telemetry's
+    lo, hi = 5000.0, 5700.0
+    for _ in range(30):
+        vh0 = 0.5 * (lo + hi)
+        alt, vz, dt = 146_000.0, 0.0, 0.01
+        while alt > 133_000.0:
+            vz -= float(effective_gravity(vh0 * vh0, alt)) * dt
+            alt += vz * dt
+        lo, hi = (vh0, hi) if math.hypot(vh0, vz) < 20378.0 / 3.6 else (lo, vh0)
+    for _ in range(int(5.0 / dt)):
+        vz -= float(effective_gravity(vh0 * vh0, alt)) * dt
+        alt += vz * dt
+    assert abs(alt / 1000.0 - s.default_breakup_alt_km) < 0.3
+    assert abs(vz - s.initial_vz_ms) < 5.0
+    assert abs(vh0 - s.initial_speed_ms) < 2.0
+
+    req = {"scenario_id": "starship_flight8", "engine": "monte_carlo", "breakup_alt_km": s.default_breakup_alt_km}
+    body = client.post("/api/simulate", json=req).json()
+    metrics = body["engine_metrics"]
+    assert metrics["wind_source"] == "gfs-archive-2025-03-06T23:44Z"
+    # Suborbital: the launch margins, with the coverage measured on this replay, not theirs
+    measured = json.loads(MC_MARGIN_PATH.read_text())["suborbital_replays"]["starship_flight8"]
+    assert metrics["conformal_coverage_pct"] == measured["slot_coverage_pct"] < 95.0
+    # Debris comes down in the southern Bahamas, within tens of km of Ragged Island
+    impacts = body["debris_footprint"]["impacts"]
+    lat, lon = 22.19, -75.73
+    kx = 111.2 * math.cos(math.radians(lat))
+    assert min(math.hypot((p[0] - lon) * kx, (p[1] - lat) * 111.2) for p in impacts) < 40.0
+    # Known limit (README section 8): broken up this high, a fresh run puts a few fragments
+    # where the plan's run had none, so the 4D plan fails the independent check; the static
+    # closure holds
+    check = client.post("/api/safety-check", json=req).json()
+    plans = {p["plan"]: p for p in check["plans"]}
+    assert plans["static"]["flights_over_target"] == 0
+    assert not check["passed"]
 
 
 def test_launch_breakups_release_the_six_engines_whole_and_they_fly_furthest() -> None:

@@ -6,7 +6,7 @@
       68.17,
       64.68,
       62.66,
-      62.43
+      62.46
     ],
     "test_coverage_pct": 95.4,
     "test_coverage_by_band_pct": [
@@ -17,5 +17,21 @@
     ],
     "n_test_slices": 14505,
     "pairs": 120
+  },
+  "suborbital_replays": {
+    "starship_flight7": {
+      "slot_coverage_pct": 87.4,
+      "slots_without_volume_pct": 8.4,
+      "debris_inside_pct": 99.1,
+      "n_slices": 7860,
+      "pairs": 40
+    },
+    "starship_flight8": {
+      "slot_coverage_pct": 52.1,
+      "slots_without_volume_pct": 7.7,
+      "debris_inside_pct": 97.2,
+      "n_slices": 7901,
+      "pairs": 40
+    }
   }
 }

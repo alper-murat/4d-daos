@@ -16,6 +16,7 @@ class SimulationRequest(BaseModel):
     scenario_id: Literal[
         "caribbean_breakup",
         "starship_flight7",
+        "starship_flight8",
         "iberian_reentry",
         "cape_canaveral_abort",
         "custom_global",
@@ -24,8 +25,9 @@ class SimulationRequest(BaseModel):
     engine: Literal["surrogate", "monte_carlo"] = "surrogate"
     wind_speed_multiplier: float = Field(1.0, ge=0.4, le=2.2)
     wind_dir_offset_deg: float = Field(0.0, ge=-60.0, le=60.0)
-    # Omitted: the scenario's own breakup altitude (scenarios.py), as the UI uses
-    breakup_alt_km: float | None = Field(None, ge=45.0, le=90.0)
+    # Omitted: the scenario's own breakup altitude (scenarios.py), as the UI uses. Up to 150 km:
+    # the Flight 8 replay breaks up at 131 km, past the top of its climb
+    breakup_alt_km: float | None = Field(None, ge=45.0, le=150.0)
     uncertainty_scale: float = Field(1.0, ge=0.8, le=2.5)
     risk_threshold_pc: float = Field(1e-7, ge=1e-9, le=1e-5)
     use_live_wind: bool = False
@@ -203,6 +205,7 @@ class ScenarioSummary(BaseModel):
     scenario_id: Literal[
         "caribbean_breakup",
         "starship_flight7",
+        "starship_flight8",
         "iberian_reentry",
         "cape_canaveral_abort",
         "custom_global",

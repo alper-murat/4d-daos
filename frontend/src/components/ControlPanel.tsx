@@ -513,7 +513,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             label="Breakup altitude"
             value={`${request.breakup_alt_km.toFixed(0)} km`}
             min={45}
-            max={90}
+            // The Flight 8 replay breaks up past the top of its climb, at 131 km
+            max={request.scenario_id === "starship_flight8" ? 150 : 90}
             step={1}
             current={request.breakup_alt_km}
             onChange={(v) => onUpdateRequest({ breakup_alt_km: v })}

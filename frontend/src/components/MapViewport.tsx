@@ -56,6 +56,7 @@ import {
 import { debrisColor, fragmentEventsFrame, type FxSegment } from "../utils/fragmentFx";
 import { ascentFrame, ascentPath } from "../utils/ascentFx";
 import { footprintFrame } from "../utils/footprintFx";
+import { windFlowFrame, type WindStreak } from "../utils/windFlow";
 import { fmtMiss, fmtSimTime, nearMissKept, nearMissPlanText } from "../utils/nearMiss";
 import { morphClosures, type DisplaySlice } from "../utils/closureMorph";
 import { slicesByBand } from "../closure";
@@ -629,58 +630,6 @@ function deadReckonGlobalPlane(
   const lat = Math.max(-84, Math.min(84, lat0 + dLat));
   const lon = ((((lon0 + dLon) + 180) % 360) + 360) % 360 - 180;
   return [lon, lat, altM * verticalScale];
-}
-
-function buildWindArrows(
-  sim: SimulationResponse,
-  windSpeedMultiplier: number,
-  windDirOffsetDeg: number,
-  verticalScale: number
-): [number, number, number][][] {
-  if (!sim.wind_profile.length) return [];
-  // Pick jet-stream layer (~10-12 km)
-  const jet =
-    sim.wind_profile.find((w) => w.alt_m >= 10000 && w.alt_m <= 13000) ??
-    sim.wind_profile[Math.floor(sim.wind_profile.length / 2)];
-  const rotRad = (-windDirOffsetDeg * Math.PI) / 180;
-  const uBase = jet.u_ms * windSpeedMultiplier;
-  const vBase = jet.v_ms * windSpeedMultiplier;
-  const u = uBase * Math.cos(rotRad) - vBase * Math.sin(rotRad);
-  const v = uBase * Math.sin(rotRad) + vBase * Math.cos(rotRad);
-  const spd = Math.hypot(u, v);
-  if (spd < 1.0) return [];
-
-  const ux = u / spd;
-  const uy = v / spd;
-  const lenDeg = Math.min(1.6, Math.max(0.35, spd * 0.018));
-  const headDeg = lenDeg * 0.28;
-  const z = 11200 * verticalScale;
-
-  const lat0 = sim.scenario.breakup_lat;
-  const lon0 = sim.scenario.breakup_lon;
-  const paths: [number, number, number][][] = [];
-
-  for (const dLat of [-2.4, 0.0, 2.4]) {
-    for (const dLon of [-2.6, 0.4, 3.4, 6.2]) {
-      const sx = lon0 + dLon;
-      const sy = lat0 + dLat;
-      const ex = sx + ux * lenDeg;
-      const ey = sy + uy * lenDeg;
-      const ang = Math.atan2(uy, ux);
-      const lx = ex - headDeg * Math.cos(ang - 0.55);
-      const ly = ey - headDeg * Math.sin(ang - 0.55);
-      const rx = ex - headDeg * Math.cos(ang + 0.55);
-      const ry = ey - headDeg * Math.sin(ang + 0.55);
-      paths.push([
-        [sx, sy, z],
-        [ex, ey, z],
-        [lx, ly, z],
-        [ex, ey, z],
-        [rx, ry, z],
-      ]);
-    }
-  }
-  return paths;
 }
 
 export const MapViewport: React.FC<MapViewportProps> = ({
@@ -2120,20 +2069,43 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       );
     }
 
-    // 6. Jet-Stream Wind Field Vector Arrows
-    const windArrows = buildWindArrows(sim, windSpeedMultiplier, windDirOffsetDeg, verticalScale);
-    if (windArrows.length > 0 && !spotlight) {
-      layers.push(
-        new PathLayer<[number, number, number][]>({
-          id: "jet-wind-arrows",
-          data: windArrows,
-          pickable: false,
-          widthUnits: "pixels",
-          getPath: (d) => d,
-          getColor: [56, 189, 248, 105],
-          getWidth: 1.6,
-        })
-      );
+    // 6. Winds by height: streaks flowing with the wind at each band's middle height and at
+    // 20 km, over where the debris falls; the sheets turning with height is the shear that
+    // drifts it (utils/windFlow.ts)
+    if (!spotlight && !isGlobeMode) {
+      const wind = windFlowFrame(sim, currentTimeMin, windSpeedMultiplier, windDirOffsetDeg, verticalScale);
+      if (wind.streaks.length > 0) {
+        layers.push(
+          new PathLayer<WindStreak>({
+            id: "wind-flow",
+            data: wind.streaks,
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d.path,
+            getColor: (d) => d.color,
+            getWidth: 2,
+            capRounded: true,
+            parameters: ADDITIVE_PARAMS,
+          }),
+          new TextLayer<{ position: [number, number, number]; text: string }>({
+            id: "wind-flow-labels",
+            data: wind.labels,
+            pickable: false,
+            getPosition: (d) => d.position,
+            getText: (d) => d.text,
+            getSize: 9.5,
+            getColor: [186, 230, 253, 210],
+            getTextAnchor: "end",
+            getAlignmentBaseline: "center",
+            getPixelOffset: [-6, 0],
+            fontFamily: "JetBrains Mono, monospace",
+            fontWeight: 600,
+            background: true,
+            getBackgroundColor: [17, 18, 21, 170],
+            backgroundPadding: [4, 2],
+          })
+        );
+      }
     }
 
     // 7. The path to the breakup. A launch anomaly climbs from its pad (utils/ascentFx.ts):

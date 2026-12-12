@@ -1561,6 +1561,15 @@ export const App: React.FC = () => {
               <span className="legend-dot" style={{ background: "#7dd3fc" }} />
               Other live traffic
             </span>
+            {!spotlight && !isGlobeMode && (
+              <span
+                className="legend-item"
+                title="Streaks flowing with the wind at the middle of each closure band and at 20 km, labelled with where it blows from and how hard. They turn and speed up with height: that shear is what drifts the debris sideways. Drawn 20 times faster than the wind blows."
+              >
+                <span className="legend-line" style={{ background: "#7dd3fc" }} />
+                Winds by height
+              </span>
+            )}
             {sim?.debris_footprint && sim.debris_footprint.impacts.length > 0 && (
               <span
                 className="legend-item"

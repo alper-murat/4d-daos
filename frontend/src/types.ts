@@ -99,6 +99,14 @@ export interface FlightPathResult {
   daos_path_4d: [number, number, number, number][];
   max_risk_pc: number;
   unmitigated_risk_pc: number;
+  /** The 4D-DAOS decision against the filed route: what it costs (missing from older responses) */
+  reroute_delay_min?: number;
+  reroute_fuel_kg?: number;
+  reroute_cost_usd?: number;
+  /** Why it was needed: stretches of the filed route inside the closures in force, or (if it
+   * never enters one) those carrying most of its risk near one; [lon, lat, alt_m, time_min] */
+  conflict_paths_4d?: [number, number, number, number][][];
+  conflict_inside?: boolean;
 }
 
 export interface EconomicsSummary {

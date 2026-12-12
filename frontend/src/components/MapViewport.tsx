@@ -58,6 +58,7 @@ import { ascentFrame, ascentPath } from "../utils/ascentFx";
 import { footprintFrame } from "../utils/footprintFx";
 import { dashRing, hazardArea } from "../utils/hazardArea";
 import { windFlowFrame, type WindStreak } from "../utils/windFlow";
+import { conflictLines, decisionFrame, decisionTag, type ConflictSeg, type FiledGhost } from "../utils/rerouteFx";
 import { SENSOR_INFO, sensorFrame, type SensorFan, type SensorPath, type SensorSite } from "../utils/sensorFx";
 import { fmtMiss, fmtSimTime, nearMissKept, nearMissPlanText } from "../utils/nearMiss";
 import { morphClosures, type DisplaySlice } from "../utils/closureMorph";
@@ -696,6 +697,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   const isOrbitDraggingRef = useRef<boolean>(false);
   const isGlobeRef = useRef<boolean>(false);
   const [hoverInfo, setHoverInfo] = useState<HoverInfo | null>(null);
+  // A new plan: whatever was hovered may be gone, and the mouse may not move to clear it
+  useEffect(() => setHoverInfo(null), [sim]);
   const [mapZoom, setMapZoom] = useState<number>(5.7);
   const [mapCenter, setMapCenter] = useState<[number, number]>([-71.5, 21.7]);
   const [isGlobeMode, setIsGlobeMode] = useState<boolean>(false);
@@ -1579,6 +1582,102 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           getWidth: 1.4,
         })
       );
+
+      // 3b. Each move as a decision (utils/rerouteFx.ts): the stretch of the filed route that
+      // meets the closures in red, drawn through them, and while the flight would be there, a
+      // ghost of it on the filed route tied to where it really is
+      const dec = decisionFrame(sim, currentTimeMin, verticalScale, interpolateFlightPose);
+      if (dec.conflicts.length > 0) {
+        const conflictHover = (info: { x: number; y: number; object?: ConflictSeg }) => {
+          if (info.object) {
+            setHoverInfo({
+              x: info.x,
+              y: info.y,
+              title: `${info.object.flight.callsign}: why it was moved`,
+              lines: conflictLines(info.object),
+            });
+          } else {
+            setHoverInfo(null);
+          }
+        };
+        layers.push(
+          new PathLayer<ConflictSeg>({
+            id: "flight-conflict-glow",
+            data: dec.conflicts.filter((c) => c.live),
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d.path,
+            getColor: [248, 113, 113, 70],
+            getWidth: 9,
+            capRounded: true,
+            jointRounded: true,
+            parameters: ADDITIVE_PARAMS,
+          }),
+          new PathLayer<ConflictSeg>({
+            id: "flight-conflicts",
+            data: dec.conflicts,
+            pickable: true,
+            widthUnits: "pixels",
+            getPath: (d) => d.path,
+            getColor: (d) => (d.live ? [254, 202, 202, 245] : [248, 113, 113, 150]),
+            getWidth: (d) => (d.live ? 2.6 : 1.8),
+            widthMinPixels: 1.5,
+            capRounded: true,
+            jointRounded: true,
+            // Inside a closure by definition: drawn through it
+            parameters: OVERLAY_PARAMS,
+            onHover: conflictHover,
+          })
+        );
+      }
+      if (dec.ghosts.length > 0) {
+        const tethers = dec.ghosts.filter((g) => g.tether !== null);
+        layers.push(
+          new PathLayer<FiledGhost>({
+            id: "flight-filed-tethers",
+            data: tethers,
+            pickable: false,
+            widthUnits: "pixels",
+            getPath: (d) => d.tether as [number, number, number][],
+            getColor: [254, 202, 202, 120],
+            getWidth: 1,
+            parameters: OVERLAY_PARAMS,
+          }),
+          new ScatterplotLayer<FiledGhost>({
+            id: "flight-filed-ghosts",
+            data: dec.ghosts,
+            pickable: false,
+            radiusUnits: "pixels",
+            lineWidthUnits: "pixels",
+            filled: true,
+            stroked: true,
+            getPosition: (d) => d.position,
+            getRadius: 6,
+            getFillColor: [127, 29, 29, 120],
+            getLineColor: [254, 202, 202, 235],
+            getLineWidth: 1.4,
+            parameters: OVERLAY_PARAMS,
+          }),
+          new TextLayer<FiledGhost>({
+            id: "flight-filed-ghost-labels",
+            data: dec.ghosts.slice(0, 8),
+            pickable: false,
+            getPosition: (d) => d.position,
+            getText: () => "FILED",
+            getSize: 9,
+            getColor: [254, 202, 202, 235],
+            getTextAnchor: "end",
+            getAlignmentBaseline: "center",
+            getPixelOffset: [-10, 0],
+            fontFamily: "JetBrains Mono, monospace",
+            fontWeight: 700,
+            background: true,
+            getBackgroundColor: [40, 10, 12, 200],
+            backgroundPadding: [3, 1],
+            parameters: OVERLAY_PARAMS,
+          })
+        );
+      }
     }
 
     // 4. Subtle Airway Guide Lines (prominent for rerouted/selected, faint for clear flights)
@@ -1762,8 +1861,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             const fl = Math.round(d.altM / 30.48 / 10) * 10;
             const f = d.flight;
             if (d.climbDir) return `${f.callsign} FL${fl}${d.climbDir}`;
-            if (f.reroute_type === "LATERAL_DETOUR") return `${f.callsign} DETOUR`;
-            if (f.reroute_type === "SPEED_SHIFT") return `${f.callsign} SPEED`;
+            // The move and what it costs: "DETOUR +2 MIN", "HOLD 12 MIN"
+            const tag = viewMode === "static" ? null : decisionTag(f);
+            if (tag) return `${f.callsign} ${tag}`;
             if (f.daos_status === "HELD") return `${f.callsign} HOLD`;
             return `${f.callsign} FL${fl}`;
           },

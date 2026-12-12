@@ -59,7 +59,7 @@ import { footprintFrame } from "../utils/footprintFx";
 import { dashRing, hazardArea } from "../utils/hazardArea";
 import { windFlowFrame, type WindStreak } from "../utils/windFlow";
 import { reentryWindowFrame } from "../utils/reentryWindowFx";
-import { declutterLabels, LABEL_PRIORITY, labelCollision, overlayViewport, spreadStack } from "../utils/labelCollision";
+import { declutterLabels, LABEL_PRIORITY, labelCollision, labelsOnTop, overlayViewport, spreadStack } from "../utils/labelCollision";
 import { cooledColor, debrisTrails, ENGINE_MIN_KG, SIZE_RGB, touchdowns, type Touchdown, type Trail } from "../utils/debrisSizeFx";
 import { FAA_CLOSED_MIN, FAA_ZONES, recordComparison, ringAreaKm2, type FaaZone } from "../utils/flight7Record";
 import { BAND_RGB, closedShare, lonLatAt, nowPlane, spaceTimeData, staticLabelAt, type Pos as StPos, type Slab, type StFlight } from "../utils/spaceTime";
@@ -3371,6 +3371,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               getIcon: (d) => d.icon,
               getSize: (d) => d.sizePx,
               getAngle: (d) => d.angle ?? 0,
+              getPixelOffset: (d) => d.offsetPx ?? [0, 0],
               getColor: (d) => d.color,
               parameters: OVERLAY_PARAMS,
             })
@@ -4482,7 +4483,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     // with the overlay's own viewport (it follows the terrain), from its last frame
     const shown = spaceMode
       ? layers.filter((l) => isSpaceLayerId((l as { id: string }).id))
-      : declutterLabels(layers, overlayViewport(overlayRef.current));
+      : labelsOnTop(declutterLabels(layers, overlayViewport(overlayRef.current)));
     overlayRef.current.setProps({ layers: shown as never[] });
   }, [
     sim,

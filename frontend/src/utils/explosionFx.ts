@@ -162,6 +162,8 @@ export interface FxSprite {
   sizePx: number;
   color: Rgba;
   angle?: number;
+  /** Screen offset, y down (the smoke's lit caps sit on their puffs' upper side) */
+  offsetPx?: [number, number];
 }
 
 export interface FxRing {
@@ -235,20 +237,34 @@ interface PuffSeed {
   distKm: number;
   scale: number;
   spin: number;
+  /** Minutes after the breakup it appears: the cloud billows out rather than popping in */
+  bornMin: number;
+  /** Minutes it lasts once born: some thin out early, so the cloud breaks up unevenly */
+  lifeMin: number;
+  /** Its own drift on top of the cloud's, km/min east and north */
+  de: number;
+  dn: number;
+  /** Lighter or darker than the cloud's tint */
+  shade: number;
 }
 
 const PUFF_SEEDS: PuffSeed[] = (() => {
   const r = rng(4242);
   const out: PuffSeed[] = [];
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < 30; i++) {
     const phi = r() * Math.PI * 2;
     out.push({
       e: Math.cos(phi),
       n: Math.sin(phi),
       u: (r() - 0.45) * 0.9,
-      distKm: 4 + 16 * r(),
-      scale: 0.65 + 0.7 * r(),
+      distKm: 3 + 20 * Math.sqrt(r()),
+      scale: 0.5 + 0.6 * r(),
       spin: r() * 360,
+      bornMin: 0.08 + 0.9 * r() * r(),
+      lifeMin: 6 + 11 * r(),
+      de: (r() - 0.5) * 1.6,
+      dn: (r() - 0.5) * 1.6,
+      shade: 0.86 + 0.28 * r(),
     });
   }
   return out;
@@ -293,27 +309,47 @@ export function explosionFrame(
     });
   }
 
-  // Smoke and debris dust: rises, darkens, drifts along the track and thins out
+  // Smoke and debris dust: separate puffs that billow out, rise, darken from fire-lit to grey,
+  // drift along the track and apart, and thin out each at its own pace, so the cloud breaks up
+  // instead of hanging as one blob. Each puff has a lighter cap on its upper side for volume.
   if (tauMin > 0.08 && tauMin < 18) {
     const h = (headingDeg * Math.PI) / 180;
     const driftKm = 2.6 * tauMin;
-    const envelope = smoothstep(0.08, 1.1, tauMin) * (1 - smoothstep(5, 18, tauMin));
     const tint = lerpRgb([165, 92, 48], [86, 86, 94], smoothstep(0.4, 3.5, tauMin));
-    const spread = 0.35 + 0.65 * (1 - Math.exp(-tauMin / 1.4));
+    const caps: FxSprite[] = [];
     for (const p of PUFF_SEEDS) {
+      const age = tauMin - p.bornMin;
+      if (age <= 0 || age >= p.lifeMin) continue;
+      const a = smoothstep(0, 0.9, age) * (1 - smoothstep(0.3 * p.lifeMin, p.lifeMin, age));
+      if (a < 0.01) continue;
+      const spread = 0.35 + 0.65 * (1 - Math.exp(-age / 1.4));
       const d = p.distKm * spread;
+      const size = px((28 + 84 * (1 - Math.exp(-age / 2.6))) * p.scale);
+      const position = offset(
+        p.e * d + Math.sin(h) * driftKm + p.de * age,
+        p.n * d + Math.cos(h) * driftKm + p.dn * age,
+        p.u * d * 0.6 - 0.35 * tauMin
+      );
+      const c = tint.map((v) => Math.min(255, v * p.shade)) as Rgb;
       frame.smoke.push({
-        position: offset(
-          p.e * d + Math.sin(h) * driftKm,
-          p.n * d + Math.cos(h) * driftKm,
-          p.u * d * 0.6 - 0.35 * tauMin
-        ),
+        position,
         icon: "smoke",
-        sizePx: px((46 + 118 * (1 - Math.exp(-tauMin / 2.6))) * p.scale),
-        color: [tint[0], tint[1], tint[2], 150 * envelope],
+        sizePx: size,
+        color: [c[0], c[1], c[2], 105 * a],
         angle: p.spin + tauMin * 6,
       });
+      const lit = lerpRgb(c, [236, 226, 214], 0.45);
+      caps.push({
+        position,
+        icon: "smoke",
+        sizePx: size * 0.6,
+        color: [lit[0], lit[1], lit[2], 70 * a],
+        angle: p.spin + 40 + tauMin * 9,
+        offsetPx: [0, -size * 0.17],
+      });
     }
+    // The caps over all the puffs, so each reads lit from above
+    frame.smoke.push(...caps);
   }
 
   // Shock fronts: two, the second just behind the first, slowing as they spread

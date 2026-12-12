@@ -42,6 +42,44 @@ export function spreadStack(
   });
 }
 
+/**
+ * Turns each label's vertical pixel offset (from spreadStack) into height, where the camera is
+ * pitched enough for height to show on screen: the label then sits at a real point, and a
+ * leader drawn to its position meets it. Looking straight down, height barely moves a label,
+ * so those keep their pixel offset (converting would need an unbounded height).
+ */
+export function liftStack(
+  stack: { position: [number, number, number]; pixelOffset: [number, number] }[],
+  vp: Viewport | undefined,
+  // Measured on deck's viewport: at zoom 5.7 a km of drawn height moves a label 0.57 px at the
+  // usual 48 deg pitch, 0.15 px at 10 deg, 0.05 px at 3 deg and 0.009 px looking straight down
+  minPxPerKm = 0.1
+): void {
+  if (!vp) return;
+  for (const l of stack) {
+    const dy = l.pixelOffset[1];
+    if (Math.abs(dy) < 0.5) continue;
+    const [lon, lat, z0] = l.position;
+    const yAt = (z: number) => vp.project([lon, lat, z])[1];
+    const want = yAt(z0) + dy;
+    let z = z0;
+    // Two Newton steps: the projection is close to linear in height over a label's spacing
+    for (let i = 0; i < 2; i++) {
+      const y = yAt(z);
+      const pxPerM = (yAt(z + 1000) - y) / 1000;
+      if (!Number.isFinite(pxPerM) || Math.abs(pxPerM) * 1000 < minPxPerKm) {
+        z = NaN;
+        break;
+      }
+      z += (want - y) / pxPerM;
+    }
+    // This one keeps its pixel offset; the others are lifted all the same
+    if (!Number.isFinite(z) || z < 0) continue;
+    l.position = [lon, lat, z];
+    l.pixelOffset = [l.pixelOffset[0], 0];
+  }
+}
+
 /** Higher shows first */
 export const LABEL_PRIORITY = {
   breakup: 1000,

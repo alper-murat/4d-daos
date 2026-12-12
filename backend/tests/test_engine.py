@@ -1405,3 +1405,50 @@ def test_a_failed_traffic_refresh_is_not_repeated_by_the_requests_that_waited(mo
     for t in threads:
         t.join()
     assert len(attempts) == 1
+
+
+def test_pin_wind_offline_is_labelled_a_fallback_and_the_cache_stays_bounded(monkeypatch) -> None:
+    import httpx
+
+    from app import scenarios as sc
+
+    class Down:
+        def __init__(self, *a, **k) -> None:
+            raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(sc.httpx, "Client", Down)
+    monkeypatch.setattr(sc, "_WIND_COORD_CACHE", {})
+    _, label = sc.fetch_live_wind_at_coords(12.3, 45.6)
+    assert label.startswith("fallback-") and "live" not in label
+
+    # Bounded: the oldest pins go first
+    monkeypatch.setattr(sc, "_WIND_COORD_CACHE_MAX", 3)
+    payload = {"hourly": {}}
+    for lvl, _ in sc.PRESSURE_ALTITUDES_M:
+        payload["hourly"][f"wind_speed_{lvl}"] = [10.0]
+        payload["hourly"][f"wind_direction_{lvl}"] = [270.0]
+
+    class Up:
+        def __init__(self, *a, **k) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a) -> None:
+            pass
+
+        def get(self, url):
+            class R:
+                def raise_for_status(self) -> None:
+                    pass
+
+                def json(self):
+                    return payload
+
+            return R()
+
+    monkeypatch.setattr(sc.httpx, "Client", Up)
+    for i in range(5):
+        assert sc.fetch_live_wind_at_coords(10.0 + i, 20.0)[1] == "open-meteo-live"
+    assert list(sc._WIND_COORD_CACHE) == [(12.0, 20.0), (13.0, 20.0), (14.0, 20.0)]

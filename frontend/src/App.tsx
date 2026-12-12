@@ -36,6 +36,7 @@ import { fmtOdds } from "./components/ConjunctionsTab";
 import { fmtUtc } from "./components/WatchlistTab";
 import { SpaceResultsPanel } from "./components/SpaceResultsPanel";
 import { breakupFx, fxPlaybackRate } from "./utils/explosionFx";
+import { prefersReducedMotion } from "./utils/motion";
 import { nearMissPlaybackRate } from "./utils/nearMiss";
 import { ascentRealSec } from "./utils/ascentFx";
 import { hazardArea } from "./utils/hazardArea";
@@ -246,7 +247,8 @@ export const App: React.FC = () => {
 
   const [viewMode, setViewMode] = useState<ViewMode>("daos");
   const [currentTimeMin, setCurrentTimeMin] = useState<number>(8.0);
-  const [isPlaying, setIsPlaying] = useState<boolean>(true);
+  // Reduce motion on: the page opens paused (Space or the play button starts it)
+  const [isPlaying, setIsPlaying] = useState<boolean>(() => !prefersReducedMotion());
   const [speed, setSpeed] = useState<number>(3);
   const [selectedCallsign, setSelectedCallsign] = useState<string | null>(null);
 

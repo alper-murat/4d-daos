@@ -220,7 +220,7 @@ npm run dev -- --host 127.0.0.1 --port 5173
 
 ### Verification & Tests
 ```bash
-# Backend physics, risk model, conformal surrogate, reentry window, safety check, reentry watchlist, orbital breakups, conjunctions, scenarios, reroute decisions & space endpoints (75 tests, 5 files)
+# Backend physics, risk model, conformal surrogate, reentry window, safety check, reentry watchlist, orbital breakups, conjunctions, scenarios, reroute decisions & space endpoints (76 tests, 5 files)
 backend/.venv/bin/python -m pytest backend/tests -v
 
 # Refetch the scenarios' archived winds (network, a few seconds; then retrain and recalibrate)

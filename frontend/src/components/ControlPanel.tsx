@@ -413,7 +413,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   {metrics.wind_source.includes("live") || metrics.flight_source.includes("live")
                     ? "live"
                     : metrics.flight_source === "scripted-flights"
-                      ? "built-in"
+                      ? metrics.wind_source.startsWith("gfs-archive")
+                        ? "archived"
+                        : "built-in"
                       : metrics.flight_source.startsWith("synthetic")
                         ? "synthetic"
                         : "cached"}

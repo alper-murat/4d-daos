@@ -1757,3 +1757,17 @@ input[type="range"]:focus-visible::-moz-range-thumb {
   display: inline-block;
   margin-right: -2px;
 }
+
+/* Reduce motion: panels and toasts change at once instead of sliding or fading. The loading
+   spinner keeps turning, slowly: it is the only sign that a plan is on its way. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .spin {
+    animation-duration: 3s;
+  }
+}

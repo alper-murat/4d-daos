@@ -267,7 +267,10 @@ export function explosionFrame(
   tauMin: number,
   verticalScale: number,
   zoomFactor: number,
-  headingDeg: number
+  headingDeg: number,
+  // Reduce motion: no flashes (the sea lit up, the white flash) and no sparks flying out;
+  // the fireball, shock fronts and smoke, which grow and fade slowly, stay
+  reducedMotion = false
 ): FxFrame {
   const frame: FxFrame = { groundFlash: [], smoke: [], shockRings: [], glow: [], sparks: [] };
   if (tauMin < 0) return frame;
@@ -283,7 +286,7 @@ export function explosionFrame(
   const px = (p: number) => p * zoomFactor;
 
   // Light on the sea below
-  if (tauMin < 1.2) {
+  if (tauMin < 1.2 && !reducedMotion) {
     const a = Math.exp(-tauMin / 0.22);
     frame.groundFlash.push({
       position: [fx.lon, fx.lat, 0],
@@ -362,7 +365,7 @@ export function explosionFrame(
   }
 
   // Sparks: hot pieces thrown out, slowed by the thin air and pulled down
-  if (tauMin < 2.1) {
+  if (tauMin < 2.1 && !reducedMotion) {
     const trailStep = 0.035;
     for (const s of SPARK_SEEDS) {
       if (tauMin > s.lifeMin) continue;
@@ -384,7 +387,7 @@ export function explosionFrame(
   }
 
   // Flash: the first seconds, brighter than everything else, with a star of streaks
-  if (tauMin < 0.5) {
+  if (tauMin < 0.5 && !reducedMotion) {
     const a = Math.exp(-tauMin / 0.085);
     frame.glow.push(
       { position: center, icon: "glow", sizePx: px(170 + 420 * tauMin), color: [255, 246, 225, 255 * a] },

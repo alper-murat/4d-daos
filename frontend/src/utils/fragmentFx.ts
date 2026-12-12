@@ -2,6 +2,7 @@
 // Everything is driven by the backend's fragment_events, so a flare is where the model
 // says a piece is gone and a splash is where it says a piece lands.
 
+import { prefersReducedMotion } from "./motion";
 import type { FragmentEvent } from "../types";
 import { heatColor, rng, type FxRing, type FxSpark, type FxSprite } from "./explosionFx";
 
@@ -214,7 +215,8 @@ export function fragmentEventsFrame(
     const ground: Pos = [e.lon, e.lat, 0];
     const rKm = SPLASH_RADIUS_KM[mc];
     const flash = Math.exp(-tau / 0.16);
-    if (flash > 0.02) {
+    // Reduce motion: the ring spreading out stays, the flash does not
+    if (flash > 0.02 && !prefersReducedMotion()) {
       out.splashFlash.push({
         position: ground,
         icon: "glow",

@@ -845,6 +845,7 @@ def fetch_live_opensky_flights(scenario_id: str) -> tuple[list[FlightSeed], str]
 
 
 _WIND_COORD_CACHE: dict[tuple[float, float], tuple[float, list[WindLayer]]] = {}
+_WIND_COORD_CACHE_MAX = 256  # pins dropped in one session; the oldest go first
 
 
 def fetch_live_wind_at_coords(lat: float, lon: float) -> tuple[list[WindLayer], str]:
@@ -878,14 +879,19 @@ def fetch_live_wind_at_coords(lat: float, lon: float) -> tuple[list[WindLayer], 
             wdir = dir_list[0] if dir_list and dir_list[0] is not None else None
             if spd is not None and wdir is not None:
                 raw.append((alt_m, float(spd), float(wdir)))
-        if len(raw) >= 6:
-            layers = _make_wind_layers(raw)
-            _WIND_COORD_CACHE[key] = (now, layers)
-            return layers, "open-meteo-live"
+        layers = _make_wind_layers(raw) if len(raw) >= 6 else None
     except Exception:
-        pass
+        layers = None
+    if layers is not None:
+        # Outside the fetch's try: trimming the cache must never turn a good fetch into a fallback
+        _WIND_COORD_CACHE.pop(key, None)
+        _WIND_COORD_CACHE[key] = (now, layers)
+        while len(_WIND_COORD_CACHE) > _WIND_COORD_CACHE_MAX:
+            _WIND_COORD_CACHE.pop(next(iter(_WIND_COORD_CACHE)), None)
+        return layers, "open-meteo-live"
+    # Offline: a stand-in profile, said to be one (it is Iberia's archived wind, not this place's)
     iberia = SCENARIOS["iberian_reentry"]
-    return list(iberia.cached_wind), iberia.wind_label
+    return list(iberia.cached_wind), f"fallback-{iberia.wind_label}"
 
 
 def build_custom_scenario(
@@ -916,7 +922,8 @@ def build_custom_scenario(
             ),
         ),
         cached_wind=list(SCENARIOS["iberian_reentry"].cached_wind),
-        wind_label=SCENARIOS["iberian_reentry"].wind_label,
+        # A stand-in profile (Iberia's archived wind), not this place's: said to be one
+        wind_label="fallback-" + SCENARIOS["iberian_reentry"].wind_label,
         flights=[],
     )
 
@@ -962,7 +969,7 @@ def build_tracked_reentry_scenario(
             }
         ),
         cached_wind=list(iberia.cached_wind),
-        wind_label=iberia.wind_label,
+        wind_label="fallback-" + iberia.wind_label,  # a stand-in, as for a pin
         flights=[],
         survival_by_class=iberia.survival_by_class,
     )

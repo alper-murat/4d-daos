@@ -32,6 +32,7 @@ import {
   type FxSpark,
   type FxSprite,
 } from "../utils/explosionFx";
+import { prefersReducedMotion } from "../utils/motion";
 import {
   inEarthShadow,
   nightCapsGeoJSON,
@@ -60,7 +61,7 @@ import { footprintFrame } from "../utils/footprintFx";
 import { dashRing, hazardArea } from "../utils/hazardArea";
 import { windFlowFrame, type WindStreak } from "../utils/windFlow";
 import { reentryWindowFrame } from "../utils/reentryWindowFx";
-import { declutterLabels, LABEL_PRIORITY, labelCollision, overlayViewport, spreadStack } from "../utils/labelCollision";
+import { declutterLabels, LABEL_PRIORITY, labelCollision, liftStack, overlayViewport, spreadStack } from "../utils/labelCollision";
 import { cooledColor, debrisTrails, ENGINE_MIN_KG, SIZE_RGB, touchdowns, type Touchdown, type Trail } from "../utils/debrisSizeFx";
 import { FAA_CLOSED_MIN, FAA_ZONES, recordComparison, ringAreaKm2, type FaaZone } from "../utils/flight7Record";
 import { BAND_RGB, closedShare, lonLatAt, nowPlane, spaceTimeData, staticLabelAt, type Pos as StPos, type Slab, type StFlight } from "../utils/spaceTime";
@@ -3300,7 +3301,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     const tau = fx ? currentTimeMin - fx.tMin : -1;
     if (!globeVisible || globeVisible(tipPos[0], tipPos[1], tipPos[2])) {
       if (fx && tau >= 0 && !climbing) {
-        const ex = explosionFrame(fx, tau, verticalScale, fxZoom, sim.scenario.heading_deg);
+        const ex = explosionFrame(fx, tau, verticalScale, fxZoom, sim.scenario.heading_deg, prefersReducedMotion());
         if (ex.groundFlash.length > 0) {
           layers.push(
             new IconLayer<FxSprite>({
@@ -3836,8 +3837,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         }
         const ladderLon = maxLon + 0.55;
         const ladderLat = latCount > 0 ? latSum / latCount : sim.scenario.breakup_lat;
-        let minMidZ = Infinity;
-        let maxMidZ = -Infinity;
+        const edges: [number, number, number][] = [];
 
         for (const sl of activeForLabels) {
           let edgeLon = -Infinity;
@@ -3849,13 +3849,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             }
           }
           const midZ = ((sl.lower_m + sl.upper_m) * 0.5) * verticalScale;
-          if (midZ < minMidZ) minMidZ = midZ;
-          if (midZ > maxMidZ) maxMidZ = midZ;
-
-          ladderLeaders.push([
-            [edgeLon, edgeLat, midZ],
-            [ladderLon, ladderLat, midZ],
-          ]);
+          edges.push([edgeLon, edgeLat, midZ]);
 
           const style = getSliceVisualStyle(sl);
           const reopenMin = reopenByBand.get(sl.band_id) ?? 60;
@@ -3871,16 +3865,25 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
         // Zoomed out, the bands' heights crowd together on screen: spread the ladder's labels
         // to a label's height apart, round their middle, so all of them stay readable
-        spreadStack(
-          skyLabels.slice(skyLabels.length - activeForLabels.length),
-          overlayViewport(overlayRef.current),
-          15
-        );
+        const ladder = skyLabels.slice(skyLabels.length - activeForLabels.length);
+        const vp = overlayViewport(overlayRef.current);
+        spreadStack(ladder, vp, 15);
+        // ...as heights where the camera's pitch shows them, so each leader runs from its band's
+        // edge to where its label actually is
+        liftStack(ladder, vp);
 
-        if (activeForLabels.length >= 2 && Number.isFinite(minMidZ) && Number.isFinite(maxMidZ)) {
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        ladder.forEach((l, i) => {
+          const z = l.position[2];
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
+          ladderLeaders.push([edges[i], [ladderLon, ladderLat, z]]);
+        });
+        if (ladder.length >= 2 && Number.isFinite(minZ) && Number.isFinite(maxZ)) {
           ladderLeaders.push([
-            [ladderLon, ladderLat, minMidZ],
-            [ladderLon, ladderLat, maxMidZ],
+            [ladderLon, ladderLat, minZ],
+            [ladderLon, ladderLat, maxZ],
           ]);
         }
       }

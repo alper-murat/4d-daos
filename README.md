@@ -156,7 +156,7 @@ Live feeds come from free public services. The debris comes from our own physics
 |---|---|---|---|
 | Air traffic | [OpenSky Network](https://opensky-network.org) ADS-B states near the breakup: from the worldwide feed, else a ±6.5° lat / ±8.5° lon query | Flights to plan around (Live traffic, pins, tracked reentries) | The scenario's scripted flights; a synthetic oceanic corridor for pins and tracked reentries |
 | Worldwide aircraft | OpenSky, refreshed every 45 s | Background traffic on the map and globe | The last fetch, saved to `opensky_global_cache.json` at runtime (not in the repo: a fresh clone that has never been online shows no background traffic) |
-| Upper winds | [Open-Meteo](https://open-meteo.com) forecast, 10 pressure levels from 1000 to 10 hPa (surface to ~31 km) | Debris drift (Live wind, pins) | The scenario's archived winds (below); Iberia's for pins |
+| Upper winds | [Open-Meteo](https://open-meteo.com) forecast, 10 pressure levels from 1000 to 10 hPa (surface to ~31 km) | Debris drift (Live wind, pins) | The scenario's archived winds (below); Iberia's for pins, labelled `fallback-…` |
 | Satellites | [CelesTrak](https://celestrak.org) GP elements: stations, science, Starlink, Cosmos 1408 debris | Objects on the globe | A built-in list of named objects |
 | Reentries, conjunctions | [SatNOGS DB](https://db.satnogs.org) element feed (elements from Space-Track), refreshed every 6 h | Reentry watchlist, close-approach screening | The last fetch, saved to `satnogs_tle_cache.json` at runtime (not in the repo), else the bundled `reentry_tle_snapshot.json` |
 | Map | CARTO Dark Matter, Esri World Imagery / Topo, AWS terrain tiles (Terrarium) | Basemap and 3D terrain | none |

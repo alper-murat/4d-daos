@@ -112,6 +112,12 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
     t_start = now.strftime("%y%m%d%H%M")
     t_end = end_dt.strftime("%y%m%d%H%M")
 
+    # Minutes a controller's Hold keeps each band closed after its debris has gone
+    held_min: dict[str, int] = {}
+    for sl in sim.hazard_slices:
+        if sl.held:
+            held_min[sl.band_id] = held_min.get(sl.band_id, 0) + 2
+
     band_lines: list[str] = []
     for b in sim.band_reopen_schedule:
         if b.first_active_min is None:
@@ -121,7 +127,9 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
             t_act = (now + timedelta(minutes=b.first_active_min)).strftime("%H%MZ")
             band_lines.append(
                 f"  - {b.band_label:<13}: ACTIVE {t_act} -> REOPENS {t_open} "
-                f"(T+{b.reopen_min:02d}M, PEAK {b.peak_area_km2:,.0f} KM2)"
+                f"(T+{b.reopen_min:02d}M"
+                + (f" INCL {held_min[b.band_id]}M HOLD" if b.band_id in held_min else "")
+                + f", PEAK {b.peak_area_km2:,.0f} KM2)"
             )
 
     econ = sim.economics
@@ -230,6 +238,8 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
                     "active_fragments": sl.active_fragments,
                     "peak_risk_pc": sl.peak_risk_pc,
                     "conformal_margin_km": sl.conformal_margin_km,
+                    # Kept closed by a controller's Hold, not by debris
+                    "held": sl.held,
                 },
                 "geometry": _geojson_polygon(sl.polygon_lonlat),
             }

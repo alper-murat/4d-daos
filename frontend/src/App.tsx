@@ -706,8 +706,16 @@ export const App: React.FC = () => {
     const onPointerDown = (e: PointerEvent) => {
       mouseFocusedRef.current = e.target instanceof Element ? e.target.closest("button, [role], input") : null;
     };
+    // Focus that then moves anywhere else (Tab away and back) is the keyboard's again
+    const onFocusIn = (e: FocusEvent) => {
+      if (e.target !== mouseFocusedRef.current) mouseFocusedRef.current = null;
+    };
     window.addEventListener("pointerdown", onPointerDown, true);
-    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("focusin", onFocusIn, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("focusin", onFocusIn, true);
+    };
   }, []);
 
   // Global keyboard shortcuts (Space, 1/2/3, H, F, G, S, A, C, Escape)

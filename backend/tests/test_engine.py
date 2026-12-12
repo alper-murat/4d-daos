@@ -1368,6 +1368,11 @@ def test_a_band_hold_is_part_of_the_plan() -> None:
     assert held["economics"]["volume_hours_saved_pct"] < base["economics"]["volume_hours_saved_pct"]
     # Holding only closes more: the independent check still passes
     assert client.post("/api/safety-check", json={**body, "band_hold_extra_min": {"FL360_450": 10}}).json()["passed"]
+    # The NOTAM tells a hold apart from debris: in the text and on each volume
+    n = client.post("/api/notam", json={**body, "band_hold_extra_min": {"FL360_450": 10}}).json()
+    assert f"T+{held_reopen['FL360_450']:02d}M INCL 10M HOLD" in n["notam_text"]
+    vols = [f["properties"] for f in n["aixm_geojson"]["features"] if f["properties"].get("band_id") == "FL360_450"]
+    assert sum(v["held"] for v in vols) == 5 and not any(v["held"] and v["active_fragments"] for v in vols)
 
 
 def test_only_fir_list_entries_are_read_as_firs() -> None:

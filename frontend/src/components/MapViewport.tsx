@@ -2439,6 +2439,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
       if (ghosts.length > 0) {
         const debris = ghosts.filter((g) => g.flash > 0.05);
+        const reducedMotion = prefersReducedMotion();
         layers.push(
           new ScatterplotLayer<NearMissGhost>({
             id: "near-miss-bubbles",
@@ -2499,7 +2500,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               sizeUnits: "pixels",
               getPosition: (g) => [g.nm.debris_lon, g.nm.debris_lat, g.nm.debris_alt_m * verticalScale],
               getIcon: () => "glow",
-              getSize: (g) => 14 + 30 * g.flash,
+              // Reduce motion: the glow fades but does not swell
+              getSize: (g) => (reducedMotion ? 14 : 14 + 30 * g.flash),
               getColor: (g) => [255, 196, 130, 255 * g.flash * g.a],
               parameters: ADDITIVE_PARAMS,
             }),

@@ -77,8 +77,9 @@ export interface BandReopenInfo {
 
 export interface DebrisParticleFrame {
   time_min: number;
-  // [lon, lat, alt_m, mass_class_int, speed_ms]; speed is missing from older responses
-  points: [number, number, number, number, number?][];
+  // [lon, lat, alt_m, mass_class_int, speed_ms, fragment_index, mass_kg]; the index is the same
+  // piece in every frame; older responses stop after the class or the speed
+  points: [number, number, number, number, number?, number?, number?][];
 }
 
 export interface FlightPathResult {

@@ -22,6 +22,7 @@ from .physics import (
     FRAGMENT_DRAG_COEFF,
     GRAVITY_MS2,
     LAUNCH_DV_MAX_MS,
+    LAUNCH_ENGINES,
     atmospheric_density,
     build_footprint,
     launch_fragments,
@@ -174,6 +175,8 @@ def _fast_particle_preview(
     n_drawn = n_particles
     n_particles = max(n_drawn, n_footprint)
     drawn = np.arange(n_particles) < n_drawn
+    # And the intact engines, launch_fragments' last pieces: the few that fly furthest
+    drawn[n_particles - min(LAUNCH_ENGINES, n_particles) :] = True
     rng = np.random.default_rng(42)
     summary = scenario.summary
     sorted_wind = sorted(wind_profile, key=lambda w: w.alt_m)
@@ -217,9 +220,20 @@ def _fast_particle_preview(
             return
         lons, lats = local_km_to_lonlat(x[air] / 1000.0, y[air] / 1000.0, summary.breakup_lat, summary.breakup_lon)
         spd = np.sqrt(vx[air] ** 2 + vy[air] ** 2 + vz[air] ** 2)
+        # As the Monte Carlo's: each fragment's index and mass after its class and speed
         pts = [
-            [round(float(lo), 4), round(float(la), 4), round(float(alt), 1), int(mc), round(float(v), 0)]
-            for lo, la, alt, mc, v in zip(lons, lats, z[air], mass_class[air], spd)
+            [
+                round(float(lo), 4),
+                round(float(la), 4),
+                round(float(alt), 1),
+                int(mc),
+                round(float(v), 0),
+                int(i),
+                round(float(m), 4),
+            ]
+            for lo, la, alt, mc, v, i, m in zip(
+                lons, lats, z[air], mass_class[air], spd, np.flatnonzero(air), mass[air]
+            )
         ]
         frames_out.append(DebrisParticleFrame(time_min=t_min, points=pts))
 

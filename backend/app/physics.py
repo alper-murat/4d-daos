@@ -451,6 +451,8 @@ def run_monte_carlo_dispersion(
         vis_airborne = (z[vis_idx] > 20.0) & survives[vis_idx] & released[vis_idx]
         idx_active = vis_idx[vis_airborne]
         speed = np.sqrt(vx[idx_active] ** 2 + vy[idx_active] ** 2 + vz[idx_active] ** 2)
+        # The fragment's index (the same in every frame) and its mass, so the client can draw
+        # each piece's own trail and tell the intact engines apart
         pts = [
             [
                 round(float(lon[i]), 4),
@@ -458,6 +460,8 @@ def run_monte_carlo_dispersion(
                 round(float(z[i]), 1),
                 int(mass_class[i]),
                 round(float(v), 0),
+                int(i),
+                round(float(mass_kg[i]), 4),
             ]
             for i, v in zip(idx_active, speed)
         ]

@@ -40,6 +40,7 @@ import { hazardArea } from "./utils/hazardArea";
 import { windAt } from "./utils/windFlow";
 import { busiestBand, closedShare, spaceTimeCamera, spaceTimeData } from "./utils/spaceTime";
 import { FAA_CLOSED_MIN, RECORD_SOURCE, recordCamera, recordComparison } from "./utils/flight7Record";
+import { SIZE_HEX, sizeLabels } from "./utils/debrisSizeFx";
 import type {
   BreakupEventKey,
   ConjunctionsResponse,
@@ -1872,6 +1873,24 @@ export const App: React.FC = () => {
                   style={{ background: "radial-gradient(circle, #fde68a 0%, #f97316 45%, rgba(249, 115, 22, 0) 100%)" }}
                 />
                 Debris footprint
+              </span>
+            )}
+            {!spaceTime && sim && sim.debris_frames.some((f) => f.points.length > 0) && (
+              <span
+                className="legend-item"
+                title={
+                  `Each piece by its size, heaviest to lightest: ${sizeLabels(sim.scenario.event_type).join(", ")}. ` +
+                  "Pieces glow white to red while hot and take their size's colour as they cool. Each drawn piece leaves a 10-minute trail, and every simulated piece leaves a dot where it lands. " +
+                  "Heavy pieces keep their speed and land first, furthest down the track; light ones stop short, stay up longest and drift with the wind." +
+                  (sim.scenario.event_type === "launch_anomaly" ? " White, ringed: the intact engines, which fly furthest." : "")
+                }
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                  {SIZE_HEX.map((c, i) => (
+                    <span key={c} className="legend-dot" style={{ background: c, width: 8 - i * 1.3, height: 8 - i * 1.3 }} />
+                  ))}
+                </span>
+                Debris by size
               </span>
             )}
             {!spaceTime && sim?.debris_footprint && sim.debris_footprint.impacts.length >= 20 && (

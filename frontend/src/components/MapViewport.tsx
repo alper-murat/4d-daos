@@ -59,6 +59,7 @@ import { footprintFrame } from "../utils/footprintFx";
 import { dashRing, hazardArea } from "../utils/hazardArea";
 import { windFlowFrame, type WindStreak } from "../utils/windFlow";
 import { reentryWindowFrame } from "../utils/reentryWindowFx";
+import { cooledColor, debrisTrails, ENGINE_MIN_KG, SIZE_RGB, touchdowns, type Touchdown, type Trail } from "../utils/debrisSizeFx";
 import { FAA_CLOSED_MIN, FAA_ZONES, recordComparison, ringAreaKm2, type FaaZone } from "../utils/flight7Record";
 import { BAND_RGB, closedShare, lonLatAt, nowPlane, spaceTimeData, staticLabelAt, type Pos as StPos, type Slab, type StFlight } from "../utils/spaceTime";
 import { conflictLines, decisionFrame, decisionTag, type ConflictSeg, type FiledGhost } from "../utils/rerouteFx";
@@ -3114,6 +3115,28 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           parameters: ADDITIVE_PARAMS,
         })
       );
+      // Each piece's touchdown in its size's colour: heavy ones furthest down the track, light ones short
+      // of them and blown sideways.
+      // A piece that has just landed shows larger for a moment.
+      if (sim.debris_footprint) {
+        layers.push(
+          new ScatterplotLayer<Touchdown>({
+            id: "debris-touchdowns",
+            data: onGlobe(touchdowns(sim.debris_footprint, currentTimeMin), (d) => d.position),
+            pickable: false,
+            radiusUnits: "pixels",
+            stroked: true,
+            lineWidthUnits: "pixels",
+            getLineWidth: 0.8,
+            getLineColor: [17, 18, 21, 200],
+            getPosition: (d) => d.position,
+            getRadius: (d) => [3.2, 2.6, 2.1, 1.7][d.cls] * (1 + 0.9 * Math.max(0, 1 - d.ageMin / 1.5)),
+            getFillColor: (d) => [...SIZE_RGB[d.cls], 230] as [number, number, number, number],
+            updateTriggers: { getRadius: [currentTimeMin] },
+            parameters: OVERLAY_PARAMS,
+          })
+        );
+      }
       if (!spotlight && (!globeVisible || globeVisible(footprint.center[0], footprint.center[1], 0))) {
         layers.push(
           new TextLayer<{ position: [number, number, number]; text: string }>({
@@ -3397,6 +3420,35 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         )
       : interpolatedMeteors;
 
+    // Each piece's own trail, in its size's colour: drag and wind sorting the cloud (utils/debrisSizeFx.ts)
+    const trails = climbing ? [] : debrisTrails(sim.debris_frames, currentTimeMin, verticalScale);
+    const visibleTrails = globeVisible
+      ? trails.filter((tr) => {
+          const h = tr.path[tr.path.length - 1];
+          return globeVisible(h[0], h[1], h[2]);
+        })
+      : trails;
+    if (visibleTrails.length > 0) {
+      layers.push(
+        new PathLayer<Trail>({
+          id: "debris-size-trails",
+          data: visibleTrails,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d.path,
+          getColor: (d) => d.colors,
+          getWidth: (d) => (d.engine ? 2.8 : [2.2, 1.7, 1.25, 1.0][d.cls] ?? 1.0),
+          capRounded: true,
+          jointRounded: true,
+          parameters: { depthWriteEnabled: false },
+          updateTriggers: {
+            getPath: [currentTimeMin, verticalScale],
+            getColor: [currentTimeMin],
+          },
+        })
+      );
+    }
+
     if (visibleMeteors.length > 0) {
       const sparks = buildSheddingSparks(
         visibleMeteors.filter((m) => m.heat > 0.35),
@@ -3501,24 +3553,71 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             getColor: [currentTimeMin],
           },
         }),
-        // The piece itself: a white-hot point that cools to a grey chunk
+        // The piece itself: a white-hot point that cools to its size's colour (an intact engine
+        // to white, ringed)
         new ScatterplotLayer<MeteorFragment>({
           id: "meteor-debris-cores",
           data: visibleMeteors,
           pickable: false,
           radiusUnits: "pixels",
           getPosition: (m) => [m.lon, m.lat, m.altM * verticalScale],
-          getRadius: (m) => [3.0, 2.5, 2.0, 1.7][m.massClass] ?? 1.7,
-          getFillColor: (m) => withAlpha(debrisColor(Math.min(1, m.heat * 1.25)), 255),
+          getRadius: (m) => ((m.massKg ?? 0) >= ENGINE_MIN_KG ? 4.2 : [3.0, 2.5, 2.0, 1.7][m.massClass] ?? 1.7),
+          getFillColor: (m) =>
+            (m.massKg ?? 0) >= ENGINE_MIN_KG
+              ? [255, 255, 255, 255]
+              : withAlpha(cooledColor(Math.min(1, m.heat * 1.25), m.massClass), 255),
           stroked: true,
           lineWidthUnits: "pixels",
-          getLineWidth: 0.8,
-          getLineColor: (m) => [24, 22, 20, 200 * (1 - m.heat)],
+          getLineWidth: (m) => ((m.massKg ?? 0) >= ENGINE_MIN_KG ? 1.6 : 0.8),
+          getLineColor: (m) => ((m.massKg ?? 0) >= ENGINE_MIN_KG ? [194, 65, 12, 255] : [24, 22, 20, 200 * (1 - m.heat)]),
           updateTriggers: {
             getPosition: [currentTimeMin, verticalScale],
             getFillColor: [currentTimeMin],
             getLineColor: [currentTimeMin],
           },
+        })
+      );
+    }
+
+    // 9a'. The intact engines, named once, at the one furthest from the breakup
+    const engines = visibleMeteors.filter((m) => (m.massKg ?? 0) >= ENGINE_MIN_KG);
+    if (engines.length > 0 && !spotlight) {
+      const cosB = Math.cos((sim.scenario.breakup_lat * Math.PI) / 180);
+      const lead = engines.reduce((a, m) =>
+        Math.hypot((m.lon - sim.scenario.breakup_lon) * cosB, m.lat - sim.scenario.breakup_lat) >
+        Math.hypot((a.lon - sim.scenario.breakup_lon) * cosB, a.lat - sim.scenario.breakup_lat)
+          ? m
+          : a
+      );
+      const kg = Math.round(lead.massKg ?? 0).toLocaleString("en-US");
+      layers.push(
+        new TextLayer<{ position: [number, number, number]; text: string }>({
+          id: "debris-engine-label",
+          // ASCII only (deck.gl's default font atlas)
+          data: [
+            {
+              position: [lead.lon, lead.lat, lead.altM * verticalScale],
+              text: engines.length > 1 ? `${engines.length} INTACT ENGINES, ${kg} KG EACH` : `INTACT ENGINE, ${kg} KG`,
+            },
+          ],
+          pickable: false,
+          getPosition: (d) => d.position,
+          getText: (d) => d.text,
+          getSize: 10,
+          getColor: [255, 247, 237, 240],
+          // Below the engines: the closure stack's band labels sit to their right
+          getTextAnchor: "middle",
+          getAlignmentBaseline: "top",
+          getPixelOffset: [0, 9],
+          fontFamily: "JetBrains Mono, monospace",
+          fontWeight: 600,
+          background: true,
+          getBackgroundColor: [17, 18, 21, 200],
+          getBorderColor: [194, 65, 12, 200],
+          getBorderWidth: 1,
+          backgroundPadding: [4, 2],
+          parameters: OVERLAY_PARAMS,
+          updateTriggers: { getPosition: [currentTimeMin, verticalScale] },
         })
       );
     }

@@ -3,6 +3,9 @@ import { fragmentHeat } from "./fragmentFx";
 
 export interface MeteorFragment {
   id: number;
+  /** The backend's fragment index and mass (newer responses) */
+  fragId: number | null;
+  massKg: number | null;
   lon: number;
   lat: number;
   altM: number;
@@ -52,6 +55,11 @@ export function interpolateDebrisParticles(
 
   const usedNext = new Uint8Array(f1.points.length);
   const result: MeteorFragment[] = [];
+  // Newer responses name each fragment: match it exactly in the next frame
+  const nextById =
+    f1 !== f0 && f1.points.length > 0 && f1.points[0][5] !== undefined
+      ? new Map(f1.points.map((p, j) => [p[5] as number, j]))
+      : null;
 
   for (let idx = 0; idx < f0.points.length; idx++) {
     const [lon0, lat0, alt0, mcRaw, v0] = f0.points[idx];
@@ -59,7 +67,11 @@ export function interpolateDebrisParticles(
 
     // Match corresponding particle in f1 when frames align or search nearest neighbor of same class
     let matchIdx = -1;
-    if (f1 !== f0 && f1.points.length > 0) {
+    const fragId = f0.points[idx][5];
+    if (nextById && fragId !== undefined) {
+      // Not in the next frame: it lands before then
+      matchIdx = nextById.get(fragId) ?? -1;
+    } else if (f1 !== f0 && f1.points.length > 0) {
       if (idx < f1.points.length && !usedNext[idx]) {
         const cand = f1.points[idx];
         const dH = Math.hypot(cand[0] - lon0, cand[1] - lat0);
@@ -127,6 +139,8 @@ export function interpolateDebrisParticles(
 
     result.push({
       id: idx,
+      fragId: fragId ?? null,
+      massKg: f0.points[idx][6] ?? null,
       lon,
       lat,
       altM,

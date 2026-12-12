@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React from "react";
 import { Crosshair, PanelLeftClose, RefreshCw } from "lucide-react";
 import type {
   BreakupEventKey,
@@ -15,10 +15,14 @@ import { BreakupTab } from "./BreakupTab";
 import { ConjunctionsTab } from "./ConjunctionsTab";
 import { type CloudModel, FRAGMENT_ID_BASE } from "../breakup";
 
-type ControlTab = "setup" | "whatif" | "bands" | "space";
-type SpaceView = "reentries" | "breakup" | "conjunctions";
+export type ControlTab = "setup" | "whatif" | "bands" | "space";
+export type SpaceView = "reentries" | "breakup" | "conjunctions";
 
 interface ControlPanelProps {
+  tab: ControlTab;
+  onTabChange: (tab: ControlTab) => void;
+  spaceView: SpaceView;
+  onSpaceViewChange: (view: SpaceView) => void;
   request: SimulationRequest;
   sim: SimulationResponse | null;
   loading: boolean;
@@ -124,6 +128,10 @@ const Slider: React.FC<{
 );
 
 export const ControlPanel: React.FC<ControlPanelProps> = ({
+  tab,
+  onTabChange: setTab,
+  spaceView,
+  onSpaceViewChange: setSpaceView,
   request,
   sim,
   loading,
@@ -168,8 +176,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   selectedConjunction,
   onSelectConjunction,
 }) => {
-  const [tab, setTab] = useState<ControlTab>("setup");
-  const [spaceView, setSpaceView] = useState<SpaceView>("reentries");
   const metrics = sim?.engine_metrics;
   const lockedCount = SENSOR_CHIPS.filter(([key]) => sensors[key]).length;
   const snappedMin = Math.max(0, Math.min(60, Math.floor(currentTimeMin / 2) * 2));

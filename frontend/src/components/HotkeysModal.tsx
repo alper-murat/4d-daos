@@ -87,7 +87,7 @@ export const HotkeysModal: React.FC<HotkeysModalProps> = ({ onClose }) => {
             <strong style={{ color: "var(--text-primary)" }}>side-on view (H)</strong> to show the static closure next to the band-by-band volumes.<br />
             2. Turn a <strong style={{ color: "var(--text-primary)" }}>tracking sensor</strong> off: the volumes widen. Press <kbd className="kbd-cap mono">A</kbd> to require controller approval before a band reopens.<br />
             3. Click a rerouted flight and press <kbd className="kbd-cap mono">C</kbd> to follow it around the debris.<br />
-            4. Press <kbd className="kbd-cap mono">G</kbd> for the globe and click <strong style={{ color: "var(--text-primary)" }}>Raise orbit</strong> to move the closest satellite away from the debris path.
+            4. Press <kbd className="kbd-cap mono">G</kbd> for the globe and click <strong style={{ color: "var(--text-primary)" }}>Plan burn</strong> to open the most likely close approach in orbit and size an avoidance burn.
           </div>
         </div>
       </div>

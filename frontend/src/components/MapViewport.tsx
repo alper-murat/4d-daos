@@ -49,7 +49,6 @@ const CONJUNCTION_STATUS_TEXT: Record<Conjunction["status"], string> = {
 };
 import type {
   Conjunction,
-  ConjunctionAlert,
   FlightPathResult,
   GlobalPlaneTuple,
   HazardSlice,
@@ -367,6 +366,19 @@ export interface CameraCommand {
   seq: number;
 }
 
+// Layers kept in space mode: tracked objects, the breakup cloud in orbit and the close approaches.
+// The scenario's own "breakup-shockwave/glow/beacon" (the rocket breakup over the airspace) are not.
+const SPACE_LAYER_PREFIXES = ["space-", "tracked-window-", "conjunction-"];
+const SPACE_LAYER_IDS = new Set([
+  "breakup-parent-orbit",
+  "breakup-fragments",
+  "breakup-point",
+  "breakup-point-label",
+]);
+const isSpaceLayerId = (id: string) =>
+  id !== "space-reentry-corridor" &&
+  (SPACE_LAYER_IDS.has(id) || SPACE_LAYER_PREFIXES.some((p) => id.startsWith(p)));
+
 interface MapViewportProps {
   sim: SimulationResponse | null;
   currentTimeMin: number;
@@ -395,9 +407,8 @@ interface MapViewportProps {
   followFlight: boolean;
   onStopFollowFlight: () => void;
   heldBandIds: string[];
-  /** Closest approach to the re-entry corridor, derived in App (drawn as a link line). */
-  conjunction: ConjunctionAlert | null;
-  pdamGhostObjects?: SpaceObject[];
+  /** Space mode (Space tab open on the globe): draw only the space layers, not the airspace scenario. */
+  spaceMode: boolean;
   /** Spotlight: strip traffic and labels so the closures read, and frame the static footprint top-down. */
   spotlight: boolean;
   /** Screen space the side panels cover, kept clear when framing. */
@@ -606,8 +617,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   followFlight,
   onStopFollowFlight,
   heldBandIds,
-  conjunction,
-  pdamGhostObjects,
+  spaceMode,
   spotlight,
   insetLeft,
   insetRight,
@@ -2276,26 +2286,6 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         );
       }
 
-      if (pdamGhostObjects && pdamGhostObjects.length > 0) {
-        const ghostRings: OrbitRingPath[] = [];
-        for (const ghostObj of pdamGhostObjects) {
-          ghostRings.push(...buildOrbitRingSegments(ghostObj, currentTimeMin, globeVisible));
-        }
-        if (ghostRings.length > 0) {
-          layers.push(
-            new PathLayer<OrbitRingPath>({
-              id: "space-pdam-ghost-ring",
-              data: ghostRings,
-              pickable: false,
-              widthUnits: "pixels",
-              getPath: (d) => d.path,
-              getColor: [251, 191, 36, 125],
-              getWidth: 1.4,
-            })
-          );
-        }
-      }
-
       const spaceTrails: SpaceTrailSegment[] = [];
       for (const obj of activeCatalog) {
         const trailDeg = obj.kind === "station" || obj.kind === "satellite" ? 14 : 9;
@@ -2409,37 +2399,6 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             getPath: (d) => d,
             getColor: [244, 114, 182, 225],
             getWidth: 2.8,
-          })
-        );
-      }
-
-      if (
-        conjunction &&
-        conjunction.missDistanceKm < 1200 &&
-        (!globeVisible ||
-          (globeVisible(
-            conjunction.arcPos[0],
-            conjunction.arcPos[1],
-            conjunction.arcPos[2]
-          ) &&
-            globeVisible(
-              conjunction.assetPos[0],
-              conjunction.assetPos[1],
-              conjunction.assetPos[2]
-            )))
-      ) {
-        layers.push(
-          new PathLayer<[number, number, number][]>({
-            id: "space-conjunction-line",
-            data: [[conjunction.arcPos, conjunction.assetPos]],
-            pickable: false,
-            widthUnits: "pixels",
-            getPath: (d) => d,
-            getColor:
-              conjunction.status === "ALERT"
-                ? [244, 63, 94, 240]
-                : [251, 191, 36, 210],
-            getWidth: 2.0,
           })
         );
       }
@@ -2829,7 +2788,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       }
     }
 
-    overlayRef.current.setProps({ layers: layers as never[] });
+    overlayRef.current.setProps({
+      layers: (spaceMode ? layers.filter((l) => isSpaceLayerId((l as { id: string }).id)) : layers) as never[],
+    });
   }, [
     sim,
     frameTimeDiscrete,
@@ -2851,8 +2812,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     showSpaceLayer,
     spaceCatalog,
     heldBandIds,
-    pdamGhostObjects,
-    conjunction,
+    spaceMode,
     spotlight,
     watchTrack,
     breakupCloud,

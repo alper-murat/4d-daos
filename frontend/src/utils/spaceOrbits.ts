@@ -1,4 +1,4 @@
-import type { ConjunctionAlert, SpaceObjectApiRecord } from "../types";
+import type { SpaceObjectApiRecord } from "../types";
 
 export const EARTH_RADIUS_KM = 6371.0;
 export const ORBIT_VISUAL_EXAGGERATION = 2.2;
@@ -498,67 +498,4 @@ export function buildGroundSwathCircle(
     pts.push([pLon, pLat, 0]);
   }
   return pts;
-}
-
-function toPhysicalVecKm(lon: number, lat: number, altKm: number): [number, number, number] {
-  const r = EARTH_RADIUS_KM + altKm;
-  const latR = lat * DEG2RAD;
-  const lonR = lon * DEG2RAD;
-  return [
-    r * Math.cos(latR) * Math.cos(lonR),
-    r * Math.cos(latR) * Math.sin(lonR),
-    r * Math.sin(latR),
-  ];
-}
-
-/**
- * Screens all propagated LEO spacecraft & debris against the active launch/re-entry
- * orbital corridor using physical 3D ECEF miss distances (removing visual exaggeration).
- */
-export function screenOrbitalConjunctions(
-  propagated: PropagatedSpaceObject[],
-  reentryArc: [number, number, number][]
-): ConjunctionAlert | null {
-  if (!propagated.length || !reentryArc.length) return null;
-
-  // Focus on upper-atmosphere & LEO corridor segments (> 80 km real alt)
-  const upperArc = reentryArc.filter(
-    (pt) => pt[2] / (1000 * ORBIT_VISUAL_EXAGGERATION) >= 80
-  );
-  const arcPts = upperArc.length > 0 ? upperArc : reentryArc;
-  const arcVecs = arcPts.map((pt) =>
-    toPhysicalVecKm(pt[0], pt[1], pt[2] / (1000 * ORBIT_VISUAL_EXAGGERATION))
-  );
-
-  let bestDistKm = Infinity;
-  let bestObj: PropagatedSpaceObject | null = null;
-  let bestArcPos: [number, number, number] = arcPts[arcPts.length - 1];
-
-  for (const s of propagated) {
-    const sv = toPhysicalVecKm(s.lon, s.lat, s.obj.altKm);
-    for (let i = 0; i < arcVecs.length; i++) {
-      const av = arcVecs[i];
-      const d = Math.hypot(sv[0] - av[0], sv[1] - av[1], sv[2] - av[2]);
-      if (d < bestDistKm) {
-        bestDistKm = d;
-        bestObj = s;
-        bestArcPos = arcPts[i];
-      }
-    }
-  }
-
-  if (!bestObj || !Number.isFinite(bestDistKm)) return null;
-  const status: ConjunctionAlert["status"] =
-    bestDistKm < 250 ? "ALERT" : bestDistKm < 650 ? "WATCH" : "NOMINAL";
-
-  return {
-    assetName: bestObj.obj.name,
-    assetId: bestObj.obj.id,
-    kind: bestObj.obj.kind,
-    missDistanceKm: Math.round(bestDistKm),
-    altKm: Math.round(bestObj.obj.altKm),
-    status,
-    assetPos: [bestObj.lon, bestObj.lat, bestObj.altMetersVisual],
-    arcPos: bestArcPos,
-  };
 }

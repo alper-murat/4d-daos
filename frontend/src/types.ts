@@ -331,17 +331,6 @@ export interface SurrogateValidationResponse {
   n_test_slices: number;
 }
 
-export interface ConjunctionAlert {
-  assetName: string;
-  assetId: string;
-  kind: "station" | "satellite" | "constellation" | "debris";
-  missDistanceKm: number;
-  altKm: number;
-  status: "NOMINAL" | "WATCH" | "ALERT";
-  assetPos: [number, number, number];
-  arcPos: [number, number, number];
-}
-
 /** One tracked fragment of an orbital breakup (backend app/orbital_breakup.py) */
 export interface BreakupFragment {
   id: number;

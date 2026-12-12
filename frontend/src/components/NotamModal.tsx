@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from "react";
 import { Check, Copy, Download, FileCode2, Printer, X } from "lucide-react";
-import type { ConjunctionAlert, NotamResponse, SimulationResponse } from "../types";
+import type { Conjunction, NotamResponse, SimulationResponse } from "../types";
+import { fmtOdds } from "./ConjunctionsTab";
 
 interface NotamModalProps {
   notam: NotamResponse | null;
   loading: boolean;
   sim: SimulationResponse | null;
-  conjunctionAlert?: ConjunctionAlert | null;
+  /** Most likely close approach in orbit, if the conjunction screening has run. */
+  topConjunction?: Conjunction | null;
   authoritySummary?: string;
   onClose: () => void;
 }
@@ -15,7 +17,7 @@ type ModalTab = "notam" | "geojson" | "brief";
 
 function buildExecutiveBriefMarkdown(
   sim: SimulationResponse | null,
-  conjunctionAlert?: ConjunctionAlert | null,
+  topConjunction?: Conjunction | null,
   authoritySummary?: string
 ): string {
   if (!sim) return "No active simulation loaded.";
@@ -32,9 +34,13 @@ function buildExecutiveBriefMarkdown(
     )
     .join("\n");
 
-  const spaceLine = conjunctionAlert
-    ? `${conjunctionAlert.assetName} (${conjunctionAlert.status}, closest approach ${conjunctionAlert.missDistanceKm} km at ${conjunctionAlert.altKm} km LEO)`
-    : "No close approach found";
+  const spaceLine = topConjunction
+    ? `${topConjunction.primary.name} x ${topConjunction.secondary.name}, ${
+        topConjunction.miss_km < 1
+          ? `${Math.round(topConjunction.miss_km * 1000)} m`
+          : `${topConjunction.miss_km.toFixed(1)} km`
+      } apart at ${Math.round(topConjunction.alt_km)} km on ${topConjunction.tca_utc.slice(0, 16).replace("T", " ")} UTC, ${fmtOdds(topConjunction.pc)}`
+    : "Not screened (Space > Conjunctions screens the next 24 h)";
 
   return [
     `# 4D-DAOS incident summary`,
@@ -55,7 +61,7 @@ function buildExecutiveBriefMarkdown(
     `## 2. Safety`,
     `- **Risk target (Pc per flight):** < ${m.risk_threshold_pc.toExponential(0)}`,
     `- **Highest computed flight Pc:** ${e.max_aircraft_risk_pc.toExponential(2)} (${e.risk_compliant ? "target met for every flight" : `${e.risk_violations} flight${e.risk_violations === 1 ? "" : "s"} above target, needs controller action`})`,
-    `- **Satellite closest approach:** ${spaceLine}`,
+    `- **Most likely close approach in orbit (next 24 h):** ${spaceLine}`,
     ``,
     `## 3. Band reopening schedule`,
     reopenLines,
@@ -66,7 +72,7 @@ export const NotamModal: React.FC<NotamModalProps> = ({
   notam,
   loading,
   sim,
-  conjunctionAlert,
+  topConjunction,
   authoritySummary,
   onClose,
 }) => {
@@ -74,8 +80,8 @@ export const NotamModal: React.FC<NotamModalProps> = ({
   const [copied, setCopied] = useState(false);
 
   const briefMarkdown = useMemo(
-    () => buildExecutiveBriefMarkdown(sim, conjunctionAlert, authoritySummary),
-    [sim, conjunctionAlert, authoritySummary]
+    () => buildExecutiveBriefMarkdown(sim, topConjunction, authoritySummary),
+    [sim, topConjunction, authoritySummary]
   );
 
   const activeText = useMemo(() => {

@@ -22,7 +22,7 @@ import { AnalyticsPanel, type SafetyState } from "./components/AnalyticsPanel";
 import { closedShareAt } from "./closure";
 import { cloudPositions, parentRing, prepareCloud, sliderToHours } from "./breakup";
 import { CameraDock } from "./components/CameraDock";
-import { ControlPanel } from "./components/ControlPanel";
+import { ControlPanel, type ControlTab, type SpaceView } from "./components/ControlPanel";
 import { HotkeysModal } from "./components/HotkeysModal";
 import { MapViewport, type CameraCommand, type MapTheme } from "./components/MapViewport";
 import { NotamModal } from "./components/NotamModal";
@@ -30,17 +30,10 @@ import { PlaybackBar } from "./components/PlaybackBar";
 import { TopCommandBar } from "./components/TopCommandBar";
 import { ValidationModal } from "./components/ValidationModal";
 import { VerticalProfilePanel } from "./components/VerticalProfilePanel";
-import {
-  buildLaunchToOrbitArc,
-  mapApiSpaceObjects,
-  propagateSpaceObject,
-  screenOrbitalConjunctions,
-  SPACE_CATALOG,
-  type SpaceObject,
-} from "./utils/spaceOrbits";
+import { mapApiSpaceObjects, SPACE_CATALOG, type SpaceObject } from "./utils/spaceOrbits";
+import { fmtOdds } from "./components/ConjunctionsTab";
 import type {
   BreakupEventKey,
-  ConjunctionAlert,
   ConjunctionsResponse,
   GlobalPlaneTuple,
   NotamResponse,
@@ -54,17 +47,6 @@ import type {
   WatchlistResponse,
   WatchTrack,
 } from "./types";
-
-// Collision-avoidance manoeuvre on the globe: a Hohmann raise of a circular orbit.
-// Total Δv for a small raise Δa is about v·Δa / (2r).
-const PDAM_RAISE_KM = 34;
-const EARTH_MU_KM3_S2 = 398600.4418;
-const EARTH_RADIUS_KM = 6378.137;
-const pdamDeltaV = (altKm: number): number => {
-  const r = EARTH_RADIUS_KM + altKm;
-  const v = Math.sqrt(EARTH_MU_KM3_S2 / r);
-  return Math.round((v * PDAM_RAISE_KM * 1000) / (2 * r));
-};
 
 const ALL_SENSORS_LOCKED: SensorLocks = {
   operator_telemetry: true,
@@ -238,13 +220,9 @@ export const App: React.FC = () => {
   const [validationLoading, setValidationLoading] = useState<boolean>(false);
   const [hotkeysOpen, setHotkeysOpen] = useState<boolean>(false);
 
-  // Playable Orbital Conjunction Avoidance (PDAM Δv Burn)
-  const [pdamManeuvers, setPdamManeuvers] = useState<
-    Record<
-      string,
-      { deltaVMs: number; altBoostKm: number; phaseShiftDeg: number }
-    >
-  >({});
+  // Left panel tab, kept here so the map knows when the Space tab is open
+  const [controlTab, setControlTab] = useState<ControlTab>("setup");
+  const [spaceView, setSpaceView] = useState<SpaceView>("reentries");
 
   // Live Band Reopened HUD toast
   const [reopenToast, setReopenToast] = useState<string | null>(null);
@@ -737,7 +715,6 @@ export const App: React.FC = () => {
     setDropPinMode(false);
     setBandHoldExtraMin({});
     setApprovedBands({});
-    setPdamManeuvers({});
     setCurrentTimeMin(6.0);
     setRequest((prev) => ({
       ...prev,
@@ -757,7 +734,6 @@ export const App: React.FC = () => {
     setDropPinMode(false);
     setBandHoldExtraMin({});
     setApprovedBands({});
-    setPdamManeuvers({});
     setCurrentTimeMin(6.0);
     setIsPlaying(true);
     setRequest((prev) => ({
@@ -967,61 +943,21 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const { effectiveSpaceCatalog, pdamGhostObjects } = useMemo(() => {
-    const maneuverIds = Object.keys(pdamManeuvers);
-    if (maneuverIds.length === 0) {
-      return { effectiveSpaceCatalog: spaceCatalog, pdamGhostObjects: [] as SpaceObject[] };
-    }
-    const ghosts: SpaceObject[] = [];
-    const updated = spaceCatalog.map((obj) => {
-      const burn = pdamManeuvers[obj.id];
-      if (!burn) return obj;
-      ghosts.push(obj);
-      return {
-        ...obj,
-        altKm: obj.altKm + burn.altBoostKm,
-        phase0Deg: (obj.phase0Deg + burn.phaseShiftDeg) % 360,
-        riskNote: `Avoidance manoeuvre: orbit raised ${burn.altBoostKm} km (about ${burn.deltaVMs} m/s total Δv)`,
-      };
-    });
-    return { effectiveSpaceCatalog: updated, pdamGhostObjects: ghosts };
-  }, [spaceCatalog, pdamManeuvers]);
+  // Space mode: in the Space tab on the globe, the map shows space only (no airspace scenario)
+  const spaceMode = controlTab === "space" && isGlobeMode;
+  const topConjunction = conjunctions?.conjunctions[0] ?? null;
 
-  // Closest approach between the catalog and the re-entry corridor. Derived here rather
-  // than reported up by the map's layer effect: that pushed a state update from an effect
-  // on most playback frames, which re-rendered App twice per frame and tripped React's
-  // "Maximum update depth exceeded" warning.
-  const conjunctionAlert = useMemo<ConjunctionAlert | null>(() => {
-    if (!sim || !showSpaceLayer || !isGlobeMode) return null;
-    const catalog = effectiveSpaceCatalog.length > 0 ? effectiveSpaceCatalog : SPACE_CATALOG;
-    return screenOrbitalConjunctions(
-      catalog.map((obj) => propagateSpaceObject(obj, currentTimeMin)),
-      buildLaunchToOrbitArc(
-        sim.scenario.breakup_lat,
-        sim.scenario.breakup_lon,
-        sim.scenario.heading_deg
-      )
-    );
-  }, [sim, showSpaceLayer, isGlobeMode, effectiveSpaceCatalog, currentTimeMin]);
-
-  const handleExecutePdamBurn = useCallback((assetId: string) => {
-    setPdamManeuvers((prev) => {
-      if (prev[assetId]) {
-        const next = { ...prev };
-        delete next[assetId];
-        return next;
-      }
-      return {
-        ...prev,
-        [assetId]: {
-          deltaVMs: pdamDeltaV(spaceCatalog.find((o) => o.id === assetId)?.altKm ?? 420),
-          altBoostKm: PDAM_RAISE_KM,
-          // Along-track separation the raised orbit builds up over the following hours
-          phaseShiftDeg: 18,
-        },
-      };
-    });
-  }, [spaceCatalog]);
+  // Open Space > Conjunctions: on a close approach, or screening if none has run
+  const handleOpenConjunctions = useCallback(
+    (id: string | null) => {
+      setLeftOpen(true);
+      setControlTab("space");
+      setSpaceView("conjunctions");
+      if (id) handleSelectConjunction(id);
+      else if (!conjunctionsRef.current) handleScreenConjunctions();
+    },
+    [handleSelectConjunction, handleScreenConjunctions]
+  );
 
   return (
     <div className="app-shell">
@@ -1049,12 +985,11 @@ export const App: React.FC = () => {
         terrainExaggeration={terrainExaggeration}
         showSpaceLayer={showSpaceLayer && !spotlight}
         onGlobeModeChange={setIsGlobeMode}
-        spaceCatalog={effectiveSpaceCatalog}
+        spaceCatalog={spaceCatalog}
         followFlight={followFlight}
         onStopFollowFlight={() => setFollowFlight(false)}
         heldBandIds={heldBandIds}
-        conjunction={conjunctionAlert}
-        pdamGhostObjects={pdamGhostObjects}
+        spaceMode={spaceMode}
         spotlight={spotlight}
         watchTrack={spotlight ? null : watchTrack}
         breakupCloud={spotlight ? null : breakupCloud}
@@ -1236,7 +1171,8 @@ export const App: React.FC = () => {
           </div>
         ) : (
           reopenToast &&
-          !dropPinMode && (
+          !dropPinMode &&
+          !spaceMode && (
             <div className="reopen-toast">
               <span className="status-dot" style={{ width: 6, height: 6, background: "#22c55e" }} />
               <span className="mono">{reopenToast}</span>
@@ -1248,6 +1184,10 @@ export const App: React.FC = () => {
       {/* Left Control Rail (Collapsible) */}
       {leftOpen ? (
         <ControlPanel
+          tab={controlTab}
+          onTabChange={setControlTab}
+          spaceView={spaceView}
+          onSpaceViewChange={setSpaceView}
           request={request}
           sim={sim}
           loading={loading}
@@ -1359,43 +1299,39 @@ export const App: React.FC = () => {
         onChangeTerrainExaggeration={setTerrainExaggeration}
       />
 
-      {/* Orbital Globe Telemetry Badge + Playable PDAM Maneuver */}
-      {isGlobeMode && !reopenToast && !pendingBand && !dropPinMode && (
+      {/* Globe badge: the most likely close approach in orbit, from the conjunction screening */}
+      {isGlobeMode && (spaceMode || !reopenToast) && !pendingBand && !dropPinMode && (
         <div
           className="space-regime-badge glass-panel mono"
-          style={{
-            pointerEvents: "auto",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 8,
-          }}
+          style={{ pointerEvents: "auto", display: "inline-flex", alignItems: "center", gap: 8 }}
         >
           <span>
-            {conjunctionAlert
-              ? `Closest approach: ${conjunctionAlert.assetName}, ${conjunctionAlert.missDistanceKm} km (${conjunctionAlert.status.toLowerCase()})`
+            {topConjunction
+              ? `Most likely close approach: ${topConjunction.primary.name} x ${topConjunction.secondary.name}, ${
+                  topConjunction.miss_km < 1
+                    ? `${Math.round(topConjunction.miss_km * 1000)} m`
+                    : `${topConjunction.miss_km.toFixed(1)} km`
+                } apart, ${fmtOdds(topConjunction.pc)}`
+              : conjunctionsLoading
+              ? "Screening tracked objects for close approaches…"
               : `${spaceStats.count} tracked objects · ${spaceStats.source}`}
           </span>
-          {(conjunctionAlert || Object.keys(pdamManeuvers).length > 0) && (
+          {!conjunctionsLoading && (
             <button
-              className={`speed-pill ${Object.keys(pdamManeuvers).length > 0 ? "active" : ""}`}
+              className="speed-pill"
               style={{
                 fontSize: 9.5,
-                color: Object.keys(pdamManeuvers).length > 0 ? "#86efac" : "#fde047",
-                borderColor:
-                  Object.keys(pdamManeuvers).length > 0
-                    ? "rgba(34,197,94,0.4)"
-                    : "rgba(234,179,8,0.45)",
+                color: topConjunction?.status === "act" ? "#fca5a5" : "#fde047",
+                borderColor: topConjunction?.status === "act" ? "rgba(239,68,68,0.45)" : "rgba(234,179,8,0.45)",
               }}
-              onClick={() => {
-                const targetId =
-                  Object.keys(pdamManeuvers)[0] ?? conjunctionAlert?.assetId;
-                if (targetId) handleExecutePdamBurn(targetId);
-              }}
-              title={`Raise the satellite's orbit ${PDAM_RAISE_KM} km (two burns, about ${pdamDeltaV(conjunctionAlert?.altKm ?? 420)} m/s in total) and show its old orbit faded`}
+              onClick={() => handleOpenConjunctions(topConjunction?.id ?? null)}
+              title={
+                topConjunction
+                  ? "Show this close approach and plan an avoidance burn"
+                  : "Screen every tracked object for close approaches in the next day"
+              }
             >
-              {Object.keys(pdamManeuvers).length > 0
-                ? "Undo avoidance manoeuvre"
-                : `Raise orbit ${PDAM_RAISE_KM} km`}
+              {topConjunction ? "Plan burn" : "Screen close approaches"}
             </button>
           )}
         </div>
@@ -1426,6 +1362,10 @@ export const App: React.FC = () => {
                 Flights
               </span>
             </>
+          ) : spaceMode ? (
+            <span className="legend-item" style={{ color: "var(--text-muted)" }} title="Leave the Space tab to show flights and closures again">
+              Space view: airspace hidden
+            </span>
           ) : (
             <>
             <span className="legend-item">
@@ -1519,7 +1459,7 @@ export const App: React.FC = () => {
           notam={notamData}
           loading={notamLoading}
           sim={sim}
-          conjunctionAlert={conjunctionAlert}
+          topConjunction={topConjunction}
           authoritySummary={
             authorityGateMode
               ? "Each band reopens only after controller approval"

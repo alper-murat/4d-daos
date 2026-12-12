@@ -88,18 +88,18 @@ flowchart LR
   - **Winds by height** ([`frontend/src/utils/windFlow.ts`](frontend/src/utils/windFlow.ts)). Streaks flow with the wind over the area the debris falls through: one sheet at the middle of each closure band (FL100, FL230, FL320, FL400) and one at 20 km. Each is labelled with where the wind blows from and how hard, e.g. `FL400 254/89KT`. Faster wind makes longer, brighter streaks. The sheets turn and speed up with height, and that shear is what drifts the debris sideways. The wind profile is a single column (it varies with height, not position), so each sheet flows one way. The streaks move with the sim clock, 20 times faster than the wind blows, and follow the what-if wind changes. They replace the static jet-stream arrows.
   - **Each move as a decision** ([`frontend/src/utils/rerouteFx.ts`](frontend/src/utils/rerouteFx.ts); `conflict_paths_4d`, `conflict_inside` and `reroute_delay_min` / `reroute_fuel_kg` / `reroute_cost_usd` on each flight in `POST /api/simulate`). For every rerouted or held flight, the stretch of its filed route that meets the closures in force is drawn in red through them: where it is inside a slice or, if it never enters one, where it carries most of its risk near one (the planner's own check). While the flight would be on that stretch, a ghost of it flies the filed route, marked FILED and tied by a thin line to where the flight really is (or to the gate it is held at). Its tag carries the cost against the filed route (`AAL1042 DETOUR +1 MIN`, `RYR2041 HOLD 12 MIN`); hovering the red stretch says which band and when, the move, and its delay, fuel and price.
   - **The near-misses the plan avoids, on the map.** Each filed route that the new run's debris comes within 5 NM and 1,000 ft of is listed under Results (`near_misses`: when, where, how close, and the nearest debris on the route the 4D plan gives the flight instead), and marked on the map at the point it happens. Around that moment the flight flies its filed route as a pale ghost inside its 5 NM separation bubble, the fragment flashes inside it, and a label says how close it came and what the plan did instead. Clicking a near-miss, in the list or on the map, flies the camera there, starts a few minutes before and slows playback through it. Monte Carlo at default settings: 4 in the Caribbean (the closest 660 m away; the plan's routes 86–125 km from debris), 5 at Cape Canaveral (the closest 1.0 km; 88–225 km), 7 over Iberia; none on the 4D plan's routes.
-   - Default settings (Iberia: forecast 15 min ahead):
+   - Default settings: each scenario's own breakup altitude (Caribbean 68 km, Cape 62 km, Iberia 78 km), as the app sends it. Iberia is forecast 15 min ahead; its first row is the forecast plan (`replan_on_breakup: false`), the second the plan re-issued once the breakup is seen (the default):
 
      | Scenario (engine) | Airspace kept open | Do nothing: over target / within 5 NM | 4D plan: over target / within 5 NM | Nearest debris, 4D plan | Debris inside 4D volumes |
      |---|---|---|---|---|---|
-     | Caribbean (surrogate) | 65.5% | 10 / 4 | 0 / 0 | 70 km | 100% |
-     | Caribbean (Monte Carlo) | 42.7% | 10 / 4 | 0 / 0 | 80 km | 100% |
-     | Cape Canaveral (surrogate) | 69.8% | 13 / 5 | 0 / 0 | 40 km | 100% |
-     | Cape Canaveral (Monte Carlo) | 59.8% | 13 / 5 | 0 / 0 | 40 km | 100% |
-     | Iberia reentry | 65.6% | 20 / 7 | 0 / 0 | 115 km | 99.6% |
-     | Iberia reentry, re-planned at `T+4` | 92.3% | 4 / 0 | 0 / 0 | 95 km | 100% |
+     | Caribbean (surrogate) | 66.7% | 10 / 4 | 0 / 0 | 70 km | 100% |
+     | Caribbean (Monte Carlo) | 44.3% | 10 / 4 | 0 / 0 | 80 km | 100% |
+     | Cape Canaveral (surrogate) | 72.1% | 11 / 4 | 0 / 0 | 57 km | 100% |
+     | Cape Canaveral (Monte Carlo) | 46.1% | 11 / 4 | 0 / 0 | 46 km | 100% |
+     | Iberia reentry | 64.8% | 20 / 5 | 0 / 0 | 108 km | 99.5% |
+     | Iberia reentry, re-planned at `T+4` | 89.7% | 5 / 5 | 0 / 0 | 109 km | 99.6% |
 
-   - What the check found, and what changed because of it: volumes drawn at the start of each 2-minute slot let ~15% of fast reentry debris out (now swept over the slot, section 1); the Monte Carlo engine's fixed 14 km margin let up to 6 flights per scenario through at `Pc` up to 3.8×10⁻⁶ on a fresh run (now calibrated, section 3); reentry per-slot volumes were not reproducible at any useful margin (now closed by stretch of track and time, section 2). A plan built with no margin at all fails it (a regression test).
+   - What the check found, and what changed because of it: volumes drawn at the start of each 2-minute slot let ~15% of fast reentry debris out (now swept over the slot, section 1); the Monte Carlo engine's fixed 14 km margin let up to 6 flights per scenario through at `Pc` up to 3.8×10⁻⁶ on a fresh run (now calibrated, section 3); reentry per-slot volumes were not reproducible at any useful margin (now closed by stretch of track and time, section 2); the headline counted the volume past the hour too, the slot from `T+60` to `T+62`, so the plan's hour was 62 minutes against the static closure's 60 (now the same hour as the chart and the check, 0.7–1.2 points more airspace open). A plan built with no margin at all fails it (a regression test).
    - Limits: both runs share the physics model, so this checks the plan, not the physics. A `Pc` of 10⁻⁷ is far below what a few thousand fragments can resolve directly (one fragment in the 5 NM / 1,000 ft volume for one sample is already ~10⁻⁵), so the per-flight `Pc` still comes from the impact model, re-scored on new debris. The static plan counts blocked flights as out of the air even if they are airborne inside the area at `T+0`.
 
 5. **Sensor Fusion (backend)**
@@ -125,7 +125,7 @@ flowchart LR
      | Where telemetry was lost | 1,030 km back along the track, ~180 km west-southwest of Key West | The FAA also closed a separate zone south of Key West |
      | Debris on the surface | 99% of touchdowns inside a 12,300 km² hazard area covering Providenciales, West and South Caicos and Grand Turk | "An area nearly the size of New Jersey" (~22,600 km²) in FAA documents; on Turks and Caicos beaches and roads, and reported on Puerto Rico and the British Virgin Islands |
      | Debris in the air | Upper bands clear by `T+38–56`; the surface band is still closed at `T+60` | Airspace closed ~86 min; SpaceX said the debris took hours to come down |
-     | Closure | Static 62,478 km² (~390 × 220 km); the 4D plan keeps 63.6% of its airspace open | A ribbon of ocean over 1,000 km long, from the Bahamas to past St. Martin |
+     | Closure | Static 62,478 km² (~390 × 220 km); the 4D plan keeps 64.4% of its airspace open | A ribbon of ocean over 1,000 km long, from the Bahamas to past St. Martin |
      | Flights | Scripted traffic, not that evening's: 21 blocked by the static closure, 19 of them kept flying, none above `10⁻⁷`; the independent check passes (99.6% inside) | At least 11 aircraft inside the zone; several ran low on fuel |
 
    - What it shows: once a breakup is seen, the airspace can be closed far tighter than the precautionary ribbon, and the model puts the debris where it was found and keeps it aloft for about as long. What it misses: the debris reported on Puerto Rico and the British Virgin Islands, 600–900 km on. The NASA breakup model has no intact heavy parts such as engines, which fly furthest, and those are what a long ribbon covers.
@@ -204,7 +204,7 @@ npm run dev -- --host 127.0.0.1 --port 5173
 
 ### Verification & Tests
 ```bash
-# Backend physics, risk model, conformal surrogate, reentry window, safety check, reentry watchlist, orbital breakups, conjunctions, scenarios, reroute decisions & space endpoints (63 tests, 5 files)
+# Backend physics, risk model, conformal surrogate, reentry window, safety check, reentry watchlist, orbital breakups, conjunctions, scenarios, reroute decisions & space endpoints (64 tests, 5 files)
 backend/.venv/bin/python -m pytest backend/tests -v
 
 # Refetch the scenarios' archived winds (network, a few seconds; then retrain and recalibrate)

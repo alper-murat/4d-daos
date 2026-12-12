@@ -1105,3 +1105,25 @@ def test_starship_flight7_replay_starts_from_the_telemetry_and_lands_on_the_caic
     assert plans["dynamic"]["flights_over_target"] == 0
     assert plans["dynamic"]["flights_within_separation"] == 0
     assert check["contained_pct"] >= 99.0
+
+
+def test_volume_hours_cover_the_same_hour_as_the_static_closure() -> None:
+    # The slices run 0..60; the T+60 one is after the hour and must not add a 31st slot
+    body = client.post("/api/simulate", json={"scenario_id": "caribbean_breakup", "engine": "surrogate"}).json()
+    slices = body["hazard_slices"]
+    assert any(s["time_min"] == 60 for s in slices), "the scenario should still route round T+60"
+    econ = body["economics"]
+    in_hour = sum(
+        s["area_km2"] * ((s["upper_m"] - s["lower_m"]) / 1000.0) * (2.0 / 60.0)
+        for s in slices
+        if s["time_min"] < 60
+    )
+    assert abs(econ["volume_hours_daos"] - in_hour) < 0.1
+    expected_pct = 100.0 * (1.0 - in_hour / econ["volume_hours_static"])
+    assert abs(econ["volume_hours_saved_pct"] - expected_pct) < 0.1
+    # And the NOTAM's GeoJSON has no zero-length volume at the end of the hour
+    notam = client.post("/api/notam", json={"scenario_id": "caribbean_breakup", "engine": "surrogate"}).json()
+    for feat in notam["aixm_geojson"]["features"]:
+        props = feat["properties"]
+        if "valid_from_min" in props:
+            assert props["valid_to_min"] > props["valid_from_min"]

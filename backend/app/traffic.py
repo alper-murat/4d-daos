@@ -814,16 +814,20 @@ def evaluate_traffic_and_economics(
             )
         )
 
-    # 4D Volume-Hours calculation: km^2 * km_altitude * hours
+    # 4D Volume-Hours calculation: km^2 * km_altitude * hours, over the same hour as the static
+    # closure. The slices run 0..60 inclusive: the T+60 one covers [60, 62), after the hour, and
+    # stays only so flights at the very end are still routed round it. Counting it made the plan
+    # a 62-minute hour against a 60-minute static one (the UI's chart and the check stop at 60).
+    hour_slices = [sl for sl in slices if sl.time_min < 60]
     volume_hours_static = max(1.0, static_area_km2 * 13.716 * 1.0)
     volume_hours_daos = sum(
         sl.area_km2 * ((sl.upper_m - sl.lower_m) / 1000.0) * (2.0 / 60.0)
-        for sl in slices
+        for sl in hour_slices
     )
     volume_hours_saved_pct = max(0.0, min(99.5, 100.0 * (1.0 - volume_hours_daos / volume_hours_static)))
 
     area_by_time: dict[int, float] = {}
-    for sl in slices:
+    for sl in hour_slices:
         area_by_time[sl.time_min] = area_by_time.get(sl.time_min, 0.0) + sl.area_km2
     daos_peak_area = max(area_by_time.values()) if area_by_time else 0.0
     daos_avg_area = float(np.mean(list(area_by_time.values()))) if area_by_time else 0.0

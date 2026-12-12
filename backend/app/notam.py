@@ -160,7 +160,8 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
         )
 
     for sl in sim.hazard_slices:
-        if len(sl.polygon_lonlat) < 3:
+        # The T+60 slot is past the hour the NOTAM covers (it would be valid from 60 to 60)
+        if len(sl.polygon_lonlat) < 3 or sl.time_min >= 60:
             continue
         features.append(
             {

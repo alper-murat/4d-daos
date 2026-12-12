@@ -578,7 +578,7 @@ def fetch_live_wind_profile(scenario_id: str) -> tuple[list[WindLayer], str]:
             return _make_wind_layers(raw), "open-meteo-live"
     except Exception:
         pass
-    return list(scenario.cached_wind), "builtin-wind-profile"
+    return list(scenario.cached_wind), "builtin-wind-fallback"
 
 
 # Climb time when the scenario has no pad to start from: the climb starts up-track instead
@@ -837,7 +837,7 @@ def fetch_live_wind_at_coords(lat: float, lon: float) -> tuple[list[WindLayer], 
             return layers, "open-meteo-live"
     except Exception:
         pass
-    return list(SCENARIOS["iberian_reentry"].cached_wind), "cached-jet-profile"
+    return list(SCENARIOS["iberian_reentry"].cached_wind), "builtin-wind-fallback"
 
 
 def build_custom_scenario(

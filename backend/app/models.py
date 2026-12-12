@@ -19,7 +19,8 @@ class SimulationRequest(BaseModel):
     engine: Literal["surrogate", "monte_carlo"] = "surrogate"
     wind_speed_multiplier: float = Field(1.0, ge=0.4, le=2.2)
     wind_dir_offset_deg: float = Field(0.0, ge=-60.0, le=60.0)
-    breakup_alt_km: float = Field(68.0, ge=45.0, le=90.0)
+    # Omitted: the scenario's own breakup altitude (scenarios.py), as the UI uses
+    breakup_alt_km: float | None = Field(None, ge=45.0, le=90.0)
     uncertainty_scale: float = Field(1.0, ge=0.8, le=2.5)
     risk_threshold_pc: float = Field(1e-7, ge=1e-9, le=1e-5)
     use_live_wind: bool = False
@@ -34,7 +35,7 @@ class SimulationRequest(BaseModel):
     # The reentry window is +/- REENTRY_WINDOW_FRACTION of it (0 = breakup already observed).
     reentry_lead_min: float = Field(15.0, ge=0.0, le=30.0)
     # Re-issue a reentry plan once the breakup is seen, instead of keeping the forecast plan
-    replan_on_breakup: bool = False
+    replan_on_breakup: bool = True
     # tracked_reentry only: the watchlist object (NORAD id) whose final pass is planned
     tracked_norad_id: int | None = None
 

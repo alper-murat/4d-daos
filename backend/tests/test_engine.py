@@ -725,7 +725,7 @@ def test_reentry_window_widens_the_hazard_along_track_and_in_time() -> None:
     def run(lead: float) -> dict:
         return client.post(
             "/api/simulate",
-            json={"scenario_id": "iberian_reentry", "engine": "monte_carlo", "breakup_alt_km": 78.0, "reentry_lead_min": lead},
+            json={"scenario_id": "iberian_reentry", "engine": "monte_carlo", "breakup_alt_km": 78.0, "reentry_lead_min": lead, "replan_on_breakup": False},
         ).json()
 
     seen, near, far = run(0.0), run(5.0), run(30.0)
@@ -864,7 +864,8 @@ def test_safety_check_replays_three_plans_on_an_independent_run() -> None:
     for body in (
         {"scenario_id": "caribbean_breakup", "engine": "surrogate"},
         {"scenario_id": "cape_canaveral_abort", "engine": "monte_carlo"},
-        {"scenario_id": "iberian_reentry", "reentry_lead_min": 15.0},
+        # The forecast plan, with its +/- 3 min window (the re-planned one is checked further down)
+        {"scenario_id": "iberian_reentry", "reentry_lead_min": 15.0, "replan_on_breakup": False},
     ):
         c = client.post("/api/safety-check", json=body).json()
         assert c["check_fragments"] == 2 * c["plan_fragments"]
@@ -924,7 +925,7 @@ def test_safety_check_catches_a_plan_built_without_a_margin(monkeypatch) -> None
 def test_reentry_closes_only_the_stretches_of_the_footprint_debris_is_crossing() -> None:
     from shapely.geometry import Polygon
 
-    sim = client.post("/api/simulate", json={"scenario_id": "iberian_reentry"}).json()
+    sim = client.post("/api/simulate", json={"scenario_id": "iberian_reentry", "replan_on_breakup": False}).json()
     static = Polygon(sim["static_closure_polygon"]).buffer(0.01)
     static_km2 = sim["economics"]["static_area_km2"]
     closed: dict[tuple[int, str], float] = {}
@@ -945,7 +946,7 @@ def test_reentry_closes_only_the_stretches_of_the_footprint_debris_is_crossing()
 def test_flights_not_yet_departed_at_planning_time_can_be_held_on_the_ground() -> None:
     # IBE3472 leaves Madrid 2 min before T+0, under the breakup. A forecast 15 min ahead is
     # made 12 min before T+0, while it is still at the gate
-    sim = client.post("/api/simulate", json={"scenario_id": "iberian_reentry", "reentry_lead_min": 15.0}).json()
+    sim = client.post("/api/simulate", json={"scenario_id": "iberian_reentry", "reentry_lead_min": 15.0, "replan_on_breakup": False}).json()
     ibe = next(f for f in sim["flights"] if f["callsign"] == "IBE3472")
     assert ibe["reroute_note"].startswith("Ground hold") and ibe["max_risk_pc"] < 1e-7
 
@@ -961,7 +962,7 @@ from app.traffic import paths_agree_until  # noqa: E402
 
 
 def test_reentry_replans_on_the_breakup_seen_and_still_passes_the_check() -> None:
-    body = {"scenario_id": "iberian_reentry", "reentry_lead_min": 15.0}
+    body = {"scenario_id": "iberian_reentry", "reentry_lead_min": 15.0, "replan_on_breakup": False}
     forecast = client.post("/api/simulate", json=body).json()
     live = client.post("/api/simulate", json={**body, "replan_on_breakup": True}).json()
     w = live["reentry_window"]
@@ -1049,3 +1050,16 @@ def test_debris_footprint_records_every_surviving_fragment() -> None:
     # The Monte Carlo footprint counts the fragments the survival table keeps
     iberia = client.post("/api/simulate", json={"scenario_id": "iberian_reentry", "engine": "monte_carlo"}).json()
     assert iberia["debris_footprint"]["fragments"] < 2400
+
+
+def test_request_defaults_match_the_ui() -> None:
+    # Left out, the breakup altitude is the scenario's own (Cape 62 km), as the UI sends it
+    for scenario_id, alt in (("cape_canaveral_abort", 62.0), ("iberian_reentry", 78.0)):
+        implicit = client.post("/api/simulate", json={"scenario_id": scenario_id}).json()
+        explicit = client.post(
+            "/api/simulate", json={"scenario_id": scenario_id, "breakup_alt_km": alt}
+        ).json()
+        assert implicit["economics"] == explicit["economics"]
+    # A reentry plan is re-issued once the breakup is seen unless the request says otherwise
+    w = client.post("/api/simulate", json={"scenario_id": "iberian_reentry"}).json()["reentry_window"]
+    assert w["replan_min"] is not None

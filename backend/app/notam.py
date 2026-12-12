@@ -47,8 +47,9 @@ def _firs(fir_codes: str) -> list[str]:
 
 def _q_line(firs: list[str], ring: list[list[float]]) -> str | None:
     """ICAO Q) line: FIR / NOTAM code / traffic / purpose / scope / lower / upper / centre and
-    radius. QRTCA (temporary restricted area, activated) for IFR and VFR traffic (IV), for
-    briefing and operations (BO), a navigation warning (W), as in ICAO's FUA NOTAM templates.
+    radius. QRDCA (danger area, activated) for IFR and VFR traffic (IV), for briefing and
+    operations (BO), a navigation warning (W): what the FAA files for a launch's debris (Starship
+    Flight 10, B1346/25: Q) MMFR/QRDCA/IV/BO/W/000/999/). Upper limit FL450, as F) and G).
     The FIR is the first listed, where the event is; A) lists them all."""
     if not firs or len(ring) < 3:
         return None
@@ -65,7 +66,7 @@ def _q_line(firs: list[str], ring: list[list[float]]) -> str | None:
     lon_w = _wrap_lon180(clon)
     lon_d, lon_m = divmod(round(abs(lon_w) * 60), 60)
     pos = f"{lat_d:02d}{lat_m:02d}{'S' if clat < 0 else 'N'}{lon_d:03d}{lon_m:02d}{'W' if lon_w < 0 else 'E'}{r_nm:03d}"
-    return f"Q) {fir}/QRTCA/IV/BO/W/000/450/{pos}"
+    return f"Q) {fir}/QRDCA/IV/BO/W/000/450/{pos}"
 
 
 def _ring_to_lists(coords) -> list[list[float]]:

@@ -3874,19 +3874,11 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         // edge to where its label actually is
         liftStack(ladder, vp);
 
-        let minZ = Infinity;
-        let maxZ = -Infinity;
-        ladder.forEach((l, i) => {
-          const z = l.position[2];
-          if (z < minZ) minZ = z;
-          if (z > maxZ) maxZ = z;
-          ladderLeaders.push([edges[i], [ladderLon, ladderLat, z]]);
-        });
-        if (ladder.length >= 2 && Number.isFinite(minZ) && Number.isFinite(maxZ)) {
-          ladderLeaders.push([
-            [ladderLon, ladderLat, minZ],
-            [ladderLon, ladderLat, maxZ],
-          ]);
+        // Each leader ends at its label, and the spine runs through the labels top to bottom
+        // (lifted, they stand one above the other; moved across the ground, they don't)
+        ladder.forEach((l, i) => ladderLeaders.push([edges[i], [...l.position] as [number, number, number]]));
+        if (ladder.length >= 2) {
+          ladderLeaders.push(ladder.map((l) => [...l.position] as [number, number, number]));
         }
       }
     }

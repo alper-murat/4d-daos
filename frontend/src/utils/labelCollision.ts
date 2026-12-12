@@ -43,10 +43,11 @@ export function spreadStack(
 }
 
 /**
- * Turns each label's vertical pixel offset (from spreadStack) into height, where the camera is
- * pitched enough for height to show on screen: the label then sits at a real point, and a
- * leader drawn to its position meets it. Looking straight down, height barely moves a label,
- * so those keep their pixel offset (converting would need an unbounded height).
+ * Turns each label's vertical pixel offset (from spreadStack) into a real point, so a leader
+ * drawn to its position meets it. Where the camera is pitched enough for height to show on
+ * screen, the label is lifted (or lowered) in height. Looking (nearly) straight down, height
+ * barely moves a label, and a label lowered below the ground can't be: those move across the
+ * ground instead, at their own height, to the point under where the offset put them.
  */
 export function liftStack(
   stack: { position: [number, number, number]; pixelOffset: [number, number] }[],
@@ -61,7 +62,8 @@ export function liftStack(
     if (Math.abs(dy) < 0.5) continue;
     const [lon, lat, z0] = l.position;
     const yAt = (z: number) => vp.project([lon, lat, z])[1];
-    const want = yAt(z0) + dy;
+    const [x0, y0] = vp.project(l.position);
+    const want = y0 + dy;
     let z = z0;
     // Two Newton steps: the projection is close to linear in height over a label's spacing
     for (let i = 0; i < 2; i++) {
@@ -73,9 +75,17 @@ export function liftStack(
       }
       z += (want - y) / pxPerM;
     }
-    // This one keeps its pixel offset; the others are lifted all the same
-    if (!Number.isFinite(z) || z < 0) continue;
-    l.position = [lon, lat, z];
+    if (Number.isFinite(z) && z >= 0) {
+      l.position = [lon, lat, z];
+      l.pixelOffset = [l.pixelOffset[0], 0];
+      continue;
+    }
+    // Across the ground instead, kept only if it lands where the offset put the label
+    const p = vp.unproject([x0, want], { targetZ: z0 });
+    if (!p || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+    const back = vp.project([p[0], p[1], z0]);
+    if (!(Math.abs(back[0] - x0) < 1 && Math.abs(back[1] - want) < 1)) continue;
+    l.position = [p[0], p[1], z0];
     l.pixelOffset = [l.pixelOffset[0], 0];
   }
 }

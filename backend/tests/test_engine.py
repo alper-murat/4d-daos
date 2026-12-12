@@ -1337,7 +1337,7 @@ def test_notam_text_is_icao_shaped_ascii_and_the_geojson_is_rfc7946() -> None:
     text = n["notam_text"]
     assert text.isascii()
     lines = text.split("\n")
-    assert re.fullmatch(r"Q\) KZMA/QRTCA/IV/BO/W/000/450/\d{4}[NS]\d{5}[EW]\d{3}", lines[0])
+    assert re.fullmatch(r"Q\) KZMA/QRDCA/IV/BO/W/000/450/\d{4}[NS]\d{5}[EW]\d{3}", lines[0])
     assert lines[1] == "A) KZMA KZJX"
     assert not any(l.startswith("D)") for l in lines)
     assert "AT 62 KM" in text  # the scenario's own altitude, also returned with the plan

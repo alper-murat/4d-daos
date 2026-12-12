@@ -13,7 +13,9 @@ class SensorLocks(BaseModel):
 
 
 class SimulationRequest(BaseModel):
-    scenario_id: Literal["caribbean_breakup", "iberian_reentry", "cape_canaveral_abort", "custom_global"] = "caribbean_breakup"
+    scenario_id: Literal[
+        "caribbean_breakup", "iberian_reentry", "cape_canaveral_abort", "custom_global", "tracked_reentry"
+    ] = "caribbean_breakup"
     engine: Literal["surrogate", "monte_carlo"] = "surrogate"
     wind_speed_multiplier: float = Field(1.0, ge=0.4, le=2.2)
     wind_dir_offset_deg: float = Field(0.0, ge=-60.0, le=60.0)
@@ -33,6 +35,8 @@ class SimulationRequest(BaseModel):
     reentry_lead_min: float = Field(15.0, ge=0.0, le=30.0)
     # Re-issue a reentry plan once the breakup is seen, instead of keeping the forecast plan
     replan_on_breakup: bool = False
+    # tracked_reentry only: the watchlist object (NORAD id) whose final pass is planned
+    tracked_norad_id: int | None = None
 
 
 class WindLayer(BaseModel):
@@ -152,7 +156,9 @@ class MapViewConfig(BaseModel):
 
 
 class ScenarioSummary(BaseModel):
-    scenario_id: Literal["caribbean_breakup", "iberian_reentry", "cape_canaveral_abort", "custom_global"]
+    scenario_id: Literal[
+        "caribbean_breakup", "iberian_reentry", "cape_canaveral_abort", "custom_global", "tracked_reentry"
+    ]
     name: str
     subtitle: str
     fir_codes: str
@@ -177,6 +183,8 @@ class ReentryWindow(BaseModel):
     opens_min: float
     nominal_min: float
     closes_min: float
+    # Tracked objects only: T+0 as a clock time, from the nominal reentry time
+    opens_utc: str | None = None
     # Breakup point is nominal +/- along_track_km along the ground track (half_width_min
     # at the vehicle's ground speed)
     along_track_km: float
@@ -291,3 +299,46 @@ class SurrogateValidationResponse(BaseModel):
     calibration_curve: list[CalibrationCurvePoint]
     # Active 4D slices in the held-out test runs that coverage was measured on
     n_test_slices: int = 0
+
+
+class WatchlistEntry(BaseModel):
+    """A tracked object in a decaying orbit and its estimated reentry (app/reentry_watch.py)."""
+
+    norad_id: int
+    name: str
+    kind: Literal["satellite", "unidentified", "rocket_body", "debris"]
+    epoch_utc: str
+    elements_age_h: float
+    perigee_km: float
+    apogee_km: float
+    inclination_deg: float
+    decay_km_per_day: float
+    # Nominal reentry (80 km) and the +/- window around it
+    reentry_utc: str
+    window_half_h: float
+    hours_to_reentry: float
+    status: Literal["upcoming", "in_window", "likely_down"]
+    # Where the nominal final pass breaks up, and its ground-track direction there
+    nominal_lat: float
+    nominal_lon: float
+    heading_deg: float
+    # Inside the latitudes the planner handles
+    plannable: bool
+
+
+class WatchlistResponse(BaseModel):
+    source: str
+    fetched_utc: str | None
+    generated_utc: str
+    screened_count: int
+    # Objects whose window closed more than a few days ago
+    passed_count: int
+    entries: list[WatchlistEntry]
+
+
+class WatchTrackResponse(BaseModel):
+    norad_id: int
+    window_half_min: float
+    # Ground track flown during the window: [lon, lat, minutes from nominal reentry]
+    points: list[list[float]]
+    nominal_lonlat: list[float]

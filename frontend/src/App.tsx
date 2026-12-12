@@ -10,7 +10,9 @@ import {
   fetchGlobalPlanes,
   fetchLiveSpaceCatalog,
   fetchNotam,
+  fetchReentryWatchlist,
   fetchSurrogateValidation,
+  fetchWatchTrack,
   runSafetyCheck,
   runSimulation,
 } from "./api";
@@ -43,6 +45,8 @@ import type {
   SimulationResponse,
   SurrogateValidationResponse,
   ViewMode,
+  WatchlistResponse,
+  WatchTrack,
 } from "./types";
 
 // Collision-avoidance manoeuvre on the globe: a Hohmann raise of a circular orbit.
@@ -83,6 +87,7 @@ const DEFAULT_BREAKUP_ALT_KM: Record<string, number> = {
   caribbean_breakup: 68.0,
   cape_canaveral_abort: 62.0,
   iberian_reentry: 78.0,
+  tracked_reentry: 78.0,
 };
 
 // Guided tour: the reentry story first (static closure, forecast plan, re-plan on the breakup
@@ -329,6 +334,46 @@ export const App: React.FC = () => {
     loadSpaceCatalog(false);
   }, [loadSpaceCatalog]);
 
+  // Reentry watchlist: tracked objects in decaying orbits. The backend refreshes its element
+  // feed every six hours; the list is re-read every half hour so the countdowns stay current.
+  const [watchlist, setWatchlist] = useState<WatchlistResponse | null>(null);
+  const [watchlistError, setWatchlistError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    const load = async () => {
+      try {
+        const res = await fetchReentryWatchlist();
+        if (live) {
+          setWatchlist(res);
+          setWatchlistError(null);
+        }
+      } catch (err) {
+        if (live) setWatchlistError((err as Error).message);
+      }
+    };
+    load();
+    const interval = window.setInterval(load, 30 * 60 * 1000);
+    return () => {
+      live = false;
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  // Ground track the planned object flies during its reentry window
+  const [watchTrack, setWatchTrack] = useState<WatchTrack | null>(null);
+  const trackedNorad = request.scenario_id === "tracked_reentry" ? request.tracked_norad_id : undefined;
+  useEffect(() => {
+    setWatchTrack(null);
+    if (trackedNorad === undefined) return;
+    const ctrl = new AbortController();
+    fetchWatchTrack(trackedNorad, ctrl.signal)
+      .then(setWatchTrack)
+      .catch(() => {
+        // The plan still shows; only the window's passes are missing
+      });
+    return () => ctrl.abort();
+  }, [trackedNorad]);
+
   useEffect(() => {
     if (!selectedCallsign) setFollowFlight(false);
   }, [selectedCallsign]);
@@ -517,7 +562,29 @@ export const App: React.FC = () => {
       custom_breakup_lat: undefined,
       custom_breakup_lon: undefined,
       custom_heading_deg: undefined,
+      tracked_norad_id: undefined,
       breakup_alt_km: DEFAULT_BREAKUP_ALT_KM[scenarioId] ?? 68.0,
+    }));
+  }, []);
+
+  // Plan a watchlist object's final pass, at its nominal reentry time and place
+  const handlePlanTracked = useCallback((noradId: number) => {
+    setSelectedCallsign(null);
+    setFollowFlight(false);
+    setDropPinMode(false);
+    setBandHoldExtraMin({});
+    setApprovedBands({});
+    setPdamManeuvers({});
+    setCurrentTimeMin(6.0);
+    setIsPlaying(true);
+    setRequest((prev) => ({
+      ...prev,
+      scenario_id: "tracked_reentry",
+      tracked_norad_id: noradId,
+      custom_breakup_lat: undefined,
+      custom_breakup_lon: undefined,
+      custom_heading_deg: undefined,
+      breakup_alt_km: DEFAULT_BREAKUP_ALT_KM.tracked_reentry,
     }));
   }, []);
 
@@ -557,11 +624,18 @@ export const App: React.FC = () => {
       setSpotlight(false);
       setTourShowsCheck(false);
       setViewMode("daos");
-      setRequest((prev) => ({
-        ...DEFAULT_REQUEST,
-        scenario_id: prev.scenario_id === "custom_global" ? "caribbean_breakup" : prev.scenario_id,
-        breakup_alt_km: DEFAULT_BREAKUP_ALT_KM[prev.scenario_id] ?? 68.0,
-      }));
+      setRequest((prev) => {
+        // Pins and tracked objects need more than a scenario id: go back to the Caribbean
+        const scenario_id =
+          prev.scenario_id === "custom_global" || prev.scenario_id === "tracked_reentry"
+            ? "caribbean_breakup"
+            : prev.scenario_id;
+        return {
+          ...DEFAULT_REQUEST,
+          scenario_id,
+          breakup_alt_km: DEFAULT_BREAKUP_ALT_KM[scenario_id] ?? 68.0,
+        };
+      });
       setIsPlaying(true);
       return;
     }
@@ -799,6 +873,7 @@ export const App: React.FC = () => {
         conjunction={conjunctionAlert}
         pdamGhostObjects={pdamGhostObjects}
         spotlight={spotlight}
+        watchTrack={spotlight ? null : watchTrack}
         insetLeft={leftOpen ? 282 : 0}
         insetRight={rightOpen ? 310 : 0}
       />
@@ -808,6 +883,12 @@ export const App: React.FC = () => {
         scenarioId={request.scenario_id}
         customLat={request.custom_breakup_lat}
         customLon={request.custom_breakup_lon}
+        trackedName={
+          request.scenario_id === "tracked_reentry"
+            ? watchlist?.entries.find((e) => e.norad_id === request.tracked_norad_id)?.name ??
+              `NORAD ${request.tracked_norad_id}`
+            : undefined
+        }
         viewMode={viewMode}
         showGlobalPlanes={showGlobalPlanes}
         globalShownCount={globalStats.shown}
@@ -999,6 +1080,9 @@ export const App: React.FC = () => {
           onToggleSensor={handleToggleSensor}
           dropPinMode={dropPinMode}
           onToggleDropPin={() => setDropPinMode((d) => !d)}
+          watchlist={watchlist}
+          watchlistError={watchlistError}
+          onPlanTracked={handlePlanTracked}
         />
       ) : (
         <button
@@ -1149,6 +1233,12 @@ export const App: React.FC = () => {
               Other live traffic
             </span>
             </>
+          )}
+          {watchTrack && !spotlight && (
+            <span className="legend-item" title="Every pass it flies in its reentry window; it can come down on any of them">
+              <span className="legend-line" />
+              Passes in its reentry window
+            </span>
           )}
           {isGlobeMode && showSpaceLayer && (
             <>

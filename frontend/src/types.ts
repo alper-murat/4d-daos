@@ -2,7 +2,8 @@ export type ScenarioId =
   | "caribbean_breakup"
   | "iberian_reentry"
   | "cape_canaveral_abort"
-  | "custom_global";
+  | "custom_global"
+  | "tracked_reentry";
 export type EngineMode = "surrogate" | "monte_carlo";
 export type ViewMode = "daos" | "static" | "compare";
 
@@ -32,6 +33,8 @@ export interface SimulationRequest {
   reentry_lead_min?: number;
   /** Re-issue a reentry plan once the breakup is seen. */
   replan_on_breakup?: boolean;
+  /** tracked_reentry only: the watchlist object (NORAD id) whose final pass is planned */
+  tracked_norad_id?: number;
 }
 
 export interface WindLayer {
@@ -180,6 +183,48 @@ export interface ReentryWindow {
   /** Re-plan on the breakup seen: when it broke up, and when the re-issued plan takes over. */
   observed_breakup_min: number | null;
   replan_min: number | null;
+  /** Tracked objects only: T+0 as a clock time, from the nominal reentry time */
+  opens_utc?: string | null;
+}
+
+/** A tracked object in a decaying orbit and its estimated reentry (backend app/reentry_watch.py) */
+export interface WatchlistEntry {
+  norad_id: number;
+  name: string;
+  kind: "satellite" | "unidentified" | "rocket_body" | "debris";
+  epoch_utc: string;
+  elements_age_h: number;
+  perigee_km: number;
+  apogee_km: number;
+  inclination_deg: number;
+  decay_km_per_day: number;
+  /** Nominal reentry (80 km), ± window_half_h */
+  reentry_utc: string;
+  window_half_h: number;
+  hours_to_reentry: number;
+  status: "upcoming" | "in_window" | "likely_down";
+  nominal_lat: number;
+  nominal_lon: number;
+  heading_deg: number;
+  /** Nominal final pass inside the latitudes the planner handles */
+  plannable: boolean;
+}
+
+export interface WatchlistResponse {
+  source: string;
+  fetched_utc: string | null;
+  generated_utc: string;
+  screened_count: number;
+  passed_count: number;
+  entries: WatchlistEntry[];
+}
+
+export interface WatchTrack {
+  norad_id: number;
+  window_half_min: number;
+  /** Ground track flown during the window: [lon, lat, minutes from nominal reentry] */
+  points: [number, number, number][];
+  nominal_lonlat: [number, number];
 }
 
 export interface SimulationResponse {

@@ -6,6 +6,8 @@ import type {
   SimulationResponse,
   SpaceCatalogResponse,
   SurrogateValidationResponse,
+  WatchlistResponse,
+  WatchTrack,
 } from "./types";
 
 const API_BASE = "/api";
@@ -87,6 +89,22 @@ export async function fetchSurrogateValidation(): Promise<SurrogateValidationRes
   if (!res.ok) {
     const detail = await res.text();
     throw new Error(`Surrogate validation fetch failed (${res.status}): ${detail}`);
+  }
+  return res.json();
+}
+
+export async function fetchReentryWatchlist(): Promise<WatchlistResponse> {
+  const res = await fetch(`${API_BASE}/reentry/watchlist`);
+  if (!res.ok) {
+    throw new Error(`Reentry watchlist fetch failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchWatchTrack(noradId: number, signal?: AbortSignal): Promise<WatchTrack> {
+  const res = await fetch(`${API_BASE}/reentry/watchlist/${noradId}/track`, { signal });
+  if (!res.ok) {
+    throw new Error(`Ground track fetch failed (${res.status})`);
   }
   return res.json();
 }

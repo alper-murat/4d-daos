@@ -5,9 +5,11 @@ import type {
   SensorLocks,
   SimulationRequest,
   SimulationResponse,
+  WatchlistResponse,
 } from "../types";
+import { WatchlistTab, fmtSpan, fmtUtc } from "./WatchlistTab";
 
-type ControlTab = "setup" | "whatif" | "bands";
+type ControlTab = "setup" | "whatif" | "bands" | "reentries";
 
 interface ControlPanelProps {
   request: SimulationRequest;
@@ -31,6 +33,9 @@ interface ControlPanelProps {
   onToggleSensor: (key: keyof SensorLocks) => void;
   dropPinMode: boolean;
   onToggleDropPin: () => void;
+  watchlist: WatchlistResponse | null;
+  watchlistError: string | null;
+  onPlanTracked: (noradId: number) => void;
 }
 
 const SENSOR_CHIPS: [keyof SensorLocks, string][] = [
@@ -114,6 +119,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onToggleSensor,
   dropPinMode,
   onToggleDropPin,
+  watchlist,
+  watchlistError,
+  onPlanTracked,
 }) => {
   const [tab, setTab] = useState<ControlTab>("setup");
   const metrics = sim?.engine_metrics;
@@ -131,6 +139,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const isReentry =
     sim?.scenario.event_type === "reentry" || request.scenario_id === "iberian_reentry";
   const reentryWindow = sim?.reentry_window ?? null;
+  const trackedEntry =
+    request.scenario_id === "tracked_reentry"
+      ? watchlist?.entries.find((e) => e.norad_id === request.tracked_norad_id) ?? null
+      : null;
 
   return (
     <aside className="left-rail glass-panel">
@@ -153,6 +165,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         </button>
         <button className={tab === "bands" ? "on" : ""} onClick={() => setTab("bands")}>
           Bands
+        </button>
+        <button
+          className={tab === "reentries" ? "on" : ""}
+          onClick={() => setTab("reentries")}
+          title="Tracked objects in decaying orbits"
+        >
+          Reentries
         </button>
       </nav>
 
@@ -198,6 +217,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
           {isReentry && (
             <section className="panel-section">
+              {trackedEntry && (
+                <p className="note">
+                  <strong>{trackedEntry.name}</strong> comes down {fmtUtc(trackedEntry.reentry_utc)} ±{" "}
+                  {fmtSpan(trackedEntry.window_half_h)} by its decay estimate: about{" "}
+                  {Math.max(1, Math.round((trackedEntry.window_half_h * 120) / 89))} orbits, too wide to
+                  close anything. Where it falls is known only on the final pass, so this is the plan for
+                  that pass at the nominal time; the forecast buttons set how close to it the plan is made.
+                </p>
+              )}
               <div className="section-label">
                 <span>Reentry forecast</span>
                 {reentryWindow && (
@@ -472,6 +500,14 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             })}
           </div>
         </section>
+      )}
+      {tab === "reentries" && (
+        <WatchlistTab
+          watchlist={watchlist}
+          error={watchlistError}
+          selectedNorad={request.scenario_id === "tracked_reentry" ? request.tracked_norad_id : undefined}
+          onPlan={onPlanTracked}
+        />
       )}
     </aside>
   );

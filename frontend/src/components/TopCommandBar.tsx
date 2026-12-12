@@ -19,6 +19,8 @@ interface TopCommandBarProps {
   scenarioId: ScenarioId;
   customLat?: number;
   customLon?: number;
+  /** Name of the watchlist object whose final pass is planned */
+  trackedName?: string;
   viewMode: ViewMode;
   showGlobalPlanes: boolean;
   globalShownCount: number;
@@ -77,6 +79,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   scenarioId,
   customLat,
   customLon,
+  trackedName,
   viewMode,
   showGlobalPlanes,
   globalShownCount,
@@ -122,6 +125,12 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
             <span className="seg on mono" title="Breakup placed on the map">
               <MapPin size={11} />
               {customLat.toFixed(1)}°, {customLon.toFixed(1)}°
+            </span>
+          )}
+          {scenarioId === "tracked_reentry" && trackedName && (
+            <span className="seg on" title="Final pass of a tracked object, from the Reentries tab">
+              <Satellite size={11} />
+              {trackedName}
             </span>
           )}
         </div>

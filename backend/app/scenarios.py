@@ -777,3 +777,47 @@ def build_custom_scenario(
         cached_wind=list(SCENARIOS["iberian_reentry"].cached_wind),
         flights=[],
     )
+
+
+def build_tracked_reentry_scenario(
+    norad_id: int,
+    name: str,
+    lat: float,
+    lon: float,
+    heading_deg: float,
+    reentry_utc: str,
+    window_half_h: float,
+) -> ScenarioDefinition:
+    """The final pass of a watchlist object, planned as if it comes down at the nominal time.
+
+    Only where and in which direction it comes down are the object's own; the descent (speed,
+    path angle, what survives) is the Iberia reentry's, which the planner is calibrated on.
+    """
+    iberia = SCENARIOS["iberian_reentry"]
+    return ScenarioDefinition(
+        summary=iberia.summary.model_copy(
+            update={
+                "scenario_id": "tracked_reentry",
+                "name": f"{name} · Tracked Reentry",
+                "subtitle": (
+                    f"NORAD {norad_id}: final pass at the nominal reentry time from its decay "
+                    f"estimate ({reentry_utc[:16].replace('T', ' ')} UTC +/- {window_half_h:.0f} h)"
+                ),
+                "fir_codes": f"NOMINAL FINAL PASS {abs(lat):.1f}{'N' if lat >= 0 else 'S'} "
+                f"{abs(lon):.1f}{'E' if lon >= 0 else 'W'}",
+                "breakup_lat": round(lat, 4),
+                "breakup_lon": round(lon, 4),
+                "heading_deg": round(heading_deg, 1),
+                "map_view": MapViewConfig(
+                    latitude=round(lat, 3),
+                    longitude=round(lon, 3),
+                    zoom=5.4,
+                    pitch=48.0,
+                    bearing=0.0,
+                ),
+            }
+        ),
+        cached_wind=list(iberia.cached_wind),
+        flights=[],
+        survival_by_class=iberia.survival_by_class,
+    )

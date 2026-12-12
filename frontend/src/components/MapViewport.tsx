@@ -44,6 +44,7 @@ import type {
   HazardSlice,
   SimulationResponse,
   ViewMode,
+  WatchTrack,
 } from "../types";
 
 export type MapTheme = "satellite" | "topo" | "dark";
@@ -390,6 +391,8 @@ interface MapViewportProps {
   /** Screen space the side panels cover, kept clear when framing. */
   insetLeft: number;
   insetRight: number;
+  /** Tracked reentry: the ground track flown during its whole reentry window */
+  watchTrack?: WatchTrack | null;
 }
 
 interface HoverInfo {
@@ -583,6 +586,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   spotlight,
   insetLeft,
   insetRight,
+  watchTrack,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -1815,6 +1819,88 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       );
     }
 
+    // 7c. Tracked object: every pass it flies in its reentry window (hours to days), any of
+    // which it may come down on. Same lavender as the final-pass window, fading away from the
+    // nominal time. Split where it crosses the antimeridian or goes behind the globe.
+    if (watchTrack && watchTrack.points.length > 1) {
+      const half = Math.max(1, watchTrack.window_half_min);
+      const z = 600 * verticalScale;
+      const segs: { path: [number, number, number][]; alpha: number }[] = [];
+      let cur: [number, number, number][] = [];
+      let dtSum = 0;
+      const flush = () => {
+        if (cur.length > 1) {
+          const near = 1 - Math.min(1, dtSum / cur.length / half);
+          segs.push({ path: cur, alpha: Math.round(70 + 170 * near * near) });
+        }
+        cur = [];
+        dtSum = 0;
+      };
+      let prevLon: number | null = null;
+      for (const [lon, lat, dt] of watchTrack.points) {
+        const visible = !globeVisible || globeVisible(lon, lat, z);
+        if (!visible || (prevLon !== null && Math.abs(lon - prevLon) > 180) || cur.length >= 24) {
+          const last = cur[cur.length - 1];
+          flush();
+          // Keep chunks joined unless the track jumped or went out of sight
+          if (visible && last && prevLon !== null && Math.abs(lon - prevLon) <= 180) cur.push(last);
+        }
+        prevLon = lon;
+        if (!visible) continue;
+        cur.push([lon, lat, z]);
+        dtSum += Math.abs(dt);
+      }
+      flush();
+      const [nLon, nLat] = watchTrack.nominal_lonlat;
+      const name = sim.scenario.name.split(" · ")[0];
+      const rwT = sim.reentry_window;
+      const nominalUtc =
+        rwT?.opens_utc != null
+          ? new Date(new Date(rwT.opens_utc).getTime() + rwT.nominal_min * 60000)
+          : null;
+      const halfH = half / 60;
+      const spanText = halfH < 48 ? `${Math.round(halfH)} h` : `${(halfH / 24).toFixed(1)} days`;
+      // "17 Dec 16:37 UTC"; the year is left out
+      const whenText = nominalUtc
+        ? `${nominalUtc.toUTCString().slice(5, 11)} ${nominalUtc.toUTCString().slice(17, 22)} UTC +/-${spanText}`
+        : `+/-${spanText}`;
+      layers.push(
+        new PathLayer<{ path: [number, number, number][]; alpha: number }>({
+          id: "tracked-window-passes",
+          data: segs,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d.path,
+          getColor: (d) => [196, 181, 253, d.alpha],
+          getWidth: 1.8,
+          parameters: { depthCompare: "always" as const },
+        }),
+        new TextLayer<{ position: [number, number, number]; text: string }>({
+          id: "tracked-window-label",
+          data: [
+            {
+              position: [nLon, nLat, z],
+              text: `${name}: nominal reentry ${whenText}`,
+            },
+          ],
+          pickable: false,
+          getPosition: (d) => d.position,
+          getText: (d) => d.text,
+          getSize: 11,
+          getColor: [236, 236, 238, 235],
+          getTextAnchor: "start",
+          getPixelOffset: [12, -22],
+          fontFamily: "Inter, system-ui, sans-serif",
+          background: true,
+          getBackgroundColor: [17, 18, 21, 215],
+          getBorderColor: [196, 181, 253, 110],
+          getBorderWidth: 1,
+          backgroundPadding: [5, 3],
+          parameters: { depthCompare: "always" as const },
+        })
+      );
+    }
+
     // 8. 60fps Multi-Layer Atmospheric Re-Entry Meteors, Curved Plasma Wakes & Sparks
     const interpolatedMeteors = interpolateDebrisParticles(
       sim.debris_frames,
@@ -2517,6 +2603,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     pdamGhostObjects,
     conjunction,
     spotlight,
+    watchTrack,
   ]);
 
   return (

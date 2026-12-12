@@ -4,6 +4,7 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 import io
 import math
+from datetime import timedelta
 import struct
 import time
 import zlib
@@ -35,6 +36,8 @@ from .models import (
     SimulationResponse,
     SpaceCatalogResponse,
     SurrogateValidationResponse,
+    WatchlistResponse,
+    WatchTrackResponse,
     WindLayer,
 )
 from .notam import build_digital_notam
@@ -46,6 +49,7 @@ from .scenarios import (
     ScenarioDefinition,
     build_custom_scenario,
     build_rocket_trajectory,
+    build_tracked_reentry_scenario,
     fetch_live_opensky_flights,
     fetch_live_wind_at_coords,
     fetch_live_wind_profile,
@@ -89,6 +93,7 @@ def build_reentry_window(
             for lon, lat in zip(lons, lats)
         ],
     )
+from .reentry_watch import reentry_watch, window_track
 from .space_catalog import space_catalog_cache
 from .traffic import evaluate_traffic_and_economics
 
@@ -130,12 +135,42 @@ def _run_simulation(req: SimulationRequest) -> SimulationResponse:
 
 def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
     """Build the plan, and keep what it was built from for the independent check."""
-    is_custom = (
+    is_tracked = req.scenario_id == "tracked_reentry"
+    tracked_entry = None
+    is_custom = not is_tracked and (
         req.scenario_id == "custom_global"
         or (req.custom_breakup_lat is not None and req.custom_breakup_lon is not None)
     )
 
-    if is_custom:
+    if is_tracked:
+        entry = reentry_watch.get(req.tracked_norad_id) if req.tracked_norad_id is not None else None
+        if entry is None:
+            raise ValueError(f"NORAD {req.tracked_norad_id} is not on the reentry watchlist")
+        if not entry.plannable:
+            raise ValueError(
+                f"{entry.elements.name}'s nominal final pass is at {entry.nominal_lat:.0f} deg "
+                "latitude, past the planner's 70 deg limit"
+            )
+        tracked_entry = entry
+        lat, lon = entry.nominal_lat, entry.nominal_lon
+        scenario = build_tracked_reentry_scenario(
+            norad_id=entry.elements.norad_id,
+            name=entry.elements.name,
+            lat=lat,
+            lon=lon,
+            heading_deg=entry.heading_deg,
+            reentry_utc=entry.reentry_utc.isoformat(),
+            window_half_h=entry.half_window_s / 3600.0,
+        )
+        if req.use_live_wind:
+            wind_profile, wind_source = fetch_live_wind_at_coords(lat, lon)
+        else:
+            wind_profile = list(scenario.cached_wind)
+            wind_source = "cached-jet-profile"
+        flights_override, flight_source = global_traffic_cache.extract_corridor_flights(
+            lat, lon, max_flights=90, allow_synthetic_fallback=True
+        )
+    elif is_custom:
         lat = req.custom_breakup_lat if req.custom_breakup_lat is not None else 41.0
         lon = req.custom_breakup_lon if req.custom_breakup_lon is not None else 29.0
         hdg = req.custom_heading_deg if req.custom_heading_deg is not None else 85.0
@@ -188,6 +223,9 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
         if is_reentry
         else None
     )
+    if reentry_window is not None and tracked_entry is not None:
+        t0 = tracked_entry.reentry_utc - timedelta(minutes=reentry_window.nominal_min)
+        reentry_window = reentry_window.model_copy(update={"opens_utc": t0.isoformat()})
     # Re-plan on the breakup actually seen (here: on time, at the nominal point). The new
     # plan takes over at the first 2-min slot after it is detected.
     replan_at: int | None = None
@@ -464,6 +502,26 @@ def get_global_planes(
 @app.get("/api/space/live", response_model=SpaceCatalogResponse)
 def get_live_space_catalog(force_refresh: bool = False) -> dict:
     return space_catalog_cache.get_catalog(force_refresh=force_refresh)
+
+
+@app.get("/api/reentry/watchlist", response_model=WatchlistResponse)
+def get_reentry_watchlist() -> dict:
+    """Tracked objects in decaying orbits and their estimated reentries (app/reentry_watch.py)."""
+    return reentry_watch.snapshot()
+
+
+@app.get("/api/reentry/watchlist/{norad_id}/track", response_model=WatchTrackResponse)
+def get_reentry_track(norad_id: int) -> dict:
+    """The ground track the object flies during its reentry window."""
+    entry = reentry_watch.get(norad_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"NORAD {norad_id} is not on the watchlist")
+    return {
+        "norad_id": norad_id,
+        "window_half_min": round(entry.half_window_s / 60.0, 1),
+        "points": window_track(entry),
+        "nominal_lonlat": [round(entry.nominal_lon, 4), round(entry.nominal_lat, 4)],
+    }
 
 
 @app.get("/api/surrogate/validation", response_model=SurrogateValidationResponse)

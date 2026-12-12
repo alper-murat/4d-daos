@@ -13,6 +13,7 @@ frontend/tsconfig.tsbuildinfo
 
 # Ephemeral runtime cache & OS/env files
 backend/data/opensky_global_cache.json
+backend/data/satnogs_tle_cache.json
 .DS_Store
 .env
 .env.*

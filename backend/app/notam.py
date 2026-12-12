@@ -61,6 +61,10 @@ def _geojson_polygon(ring: list[list[float]]) -> dict:
 def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = None) -> NotamResponse:
     """Format ICAO/FAA-style Digital NOTAM advisory + AIXM-style GeoJSON FeatureCollection."""
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    rw = sim.reentry_window
+    if rw is not None and rw.opens_utc is not None:
+        # A tracked object's plan is for its nominal reentry, not for now
+        now = datetime.fromisoformat(rw.opens_utc).replace(second=0, microsecond=0)
     end_dt = now + timedelta(minutes=60)
     t_start = now.strftime("%y%m%d%H%M")
     t_end = end_dt.strftime("%y%m%d%H%M")

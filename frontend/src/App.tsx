@@ -38,6 +38,7 @@ import type {
   BreakupEventKey,
   ConjunctionsResponse,
   GlobalPlaneTuple,
+  MapViewConfig,
   NotamResponse,
   OrbitalBreakup,
   ScenarioId,
@@ -653,6 +654,78 @@ export const App: React.FC = () => {
     };
   }, [sim]);
 
+  // Replay the breakup as a shot: frame the explosion at its height, hold until the camera
+  // is there, play through the fireball, then pull back to the closures as the fragments fall
+  const blastShotRef = useRef<{ tBreak: number; view: MapViewConfig } | null>(null);
+  const blastHoldRef = useRef<number | null>(null);
+  const handleReplayBreakup = useCallback(() => {
+    setCurrentTimeMin(0);
+    blastShotRef.current = null;
+    if (blastHoldRef.current) window.clearTimeout(blastHoldRef.current);
+    const fx = breakupFx(sim);
+    if (!sim || !fx || isGlobeMode || spotlight || followFlight) return;
+
+    const mv = sim.scenario.map_view;
+    const rad = Math.PI / 180;
+    const pitch = 58;
+    const bearing = mv.bearing;
+    const heightM = fx.altM * verticalScale; // drawn height of the blast
+    // On the ground, halfway between the breakup and the closure it causes, so both are in shot
+    const ring = sim.static_closure_polygon;
+    const cLon = ring.length > 0 ? ring.reduce((a, p) => a + p[0], 0) / ring.length : fx.lon;
+    const cLat = ring.length > 0 ? ring.reduce((a, p) => a + p[1], 0) / ring.length : fx.lat;
+    const groundLon = (fx.lon + cLon) / 2;
+    const groundLat = (fx.lat + cLat) / 2;
+    // A point h up appears where the ground h*tan(pitch) further on would: aim halfway up
+    const along = 0.5 * heightM * Math.tan(pitch * rad);
+    const center: [number, number] = [
+      groundLon + (along * Math.sin(bearing * rad)) / (111200 * Math.cos(groundLat * rad)),
+      groundLat + (along * Math.cos(bearing * rad)) / 111200,
+    ];
+    // Zoom so the column from the sea to the blast fills about 40% of the screen height
+    // (0.27 here: perspective makes the top of the column look larger)
+    const mPerPx0 = 78271.5 * Math.cos(fx.lat * rad);
+    const zoom = Math.max(
+      4.4,
+      Math.min(7, Math.log2((mPerPx0 * 0.27 * (window.innerHeight || 800)) / (heightM * Math.sin(pitch * rad))))
+    );
+    const duration = 1400;
+    setIsPlaying(false);
+    setCameraPitch(pitch);
+    setCameraBearing(bearing);
+    setCameraCommand((prev) => ({ center, zoom, pitch, bearing, duration, seq: (prev?.seq ?? 0) + 1 }));
+    blastShotRef.current = { tBreak: fx.tMin, view: mv };
+    blastHoldRef.current = window.setTimeout(() => setIsPlaying(true), duration + 150);
+  }, [sim, isGlobeMode, spotlight, followFlight, verticalScale]);
+
+  useEffect(() => {
+    const shot = blastShotRef.current;
+    if (!shot || currentTimeMin - shot.tBreak < 2.6) return;
+    blastShotRef.current = null;
+    const mv = shot.view;
+    setCameraPitch(mv.pitch);
+    setCameraBearing(mv.bearing);
+    setCameraCommand((prev) => ({
+      center: [mv.longitude, mv.latitude],
+      zoom: mv.zoom,
+      pitch: mv.pitch,
+      bearing: mv.bearing,
+      duration: 2600,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }, [currentTimeMin]);
+
+  // A new plan, or the user taking the camera, ends the shot
+  useEffect(() => {
+    blastShotRef.current = null;
+  }, [sim]);
+  useEffect(
+    () => () => {
+      if (blastHoldRef.current) window.clearTimeout(blastHoldRef.current);
+    },
+    []
+  );
+
   // Smooth 60fps animation loop for 4D playback; it slows around the breakup so the
   // explosion can be seen at any speed
   const breakupMin = useMemo(() => breakupFx(sim)?.tMin ?? null, [sim]);
@@ -998,7 +1071,10 @@ export const App: React.FC = () => {
         onGlobeModeChange={setIsGlobeMode}
         spaceCatalog={spaceCatalog}
         followFlight={followFlight}
-        onStopFollowFlight={() => setFollowFlight(false)}
+        onStopFollowFlight={() => {
+          setFollowFlight(false);
+          blastShotRef.current = null;
+        }}
         heldBandIds={heldBandIds}
         spaceMode={spaceMode}
         globeClockMs={globeClockMs}
@@ -1458,7 +1534,7 @@ export const App: React.FC = () => {
         speed={speed}
         sim={sim}
         onTogglePlay={() => setIsPlaying((p) => !p)}
-        onReset={() => setCurrentTimeMin(0)}
+        onReset={handleReplayBreakup}
         onSeek={(t) => {
           setIsPlaying(false);
           setCurrentTimeMin(t);

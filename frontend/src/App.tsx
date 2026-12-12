@@ -32,6 +32,7 @@ import { ValidationModal } from "./components/ValidationModal";
 import { VerticalProfilePanel } from "./components/VerticalProfilePanel";
 import { mapApiSpaceObjects, SPACE_CATALOG, type SpaceObject } from "./utils/spaceOrbits";
 import { fmtOdds } from "./components/ConjunctionsTab";
+import { fmtUtc } from "./components/WatchlistTab";
 import type {
   BreakupEventKey,
   ConjunctionsResponse,
@@ -943,6 +944,12 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  // The globe's clock, for the sun: a tracked object's scenario starts at its reentry time;
+  // the built-in scenarios start when the app was opened
+  const [sessionStartMs] = useState(() => Math.floor(Date.now() / 60000) * 60000);
+  const opensUtc = sim?.reentry_window?.opens_utc;
+  const globeClockMs = (opensUtc ? Date.parse(opensUtc) : sessionStartMs) + currentTimeMin * 60000;
+
   // Space mode: in the Space tab on the globe, the map shows space only (no airspace scenario)
   const spaceMode = controlTab === "space" && isGlobeMode;
   const topConjunction = conjunctions?.conjunctions[0] ?? null;
@@ -990,6 +997,7 @@ export const App: React.FC = () => {
         onStopFollowFlight={() => setFollowFlight(false)}
         heldBandIds={heldBandIds}
         spaceMode={spaceMode}
+        globeClockMs={globeClockMs}
         spotlight={spotlight}
         watchTrack={spotlight ? null : watchTrack}
         breakupCloud={spotlight ? null : breakupCloud}
@@ -1416,7 +1424,25 @@ export const App: React.FC = () => {
                 <span className="legend-dot" style={{ background: "#fb7185" }} />
                 Tracked debris
               </span>
+              <span
+                className="legend-item"
+                title="Objects in the Earth's shadow are dimmed, and so are the parts of their orbits that cross it. In low orbit that starts about 20 degrees past sunset: a satellite overhead after dark is still in sunlight."
+              >
+                <span className="legend-dot" style={{ background: "#4a5476" }} />
+                In Earth's shadow
+              </span>
             </>
+          )}
+          {isGlobeMode && (
+            <span
+              className="legend-item nowrap"
+              title={`Night side of the globe at its clock: sunset, then civil, nautical and astronomical twilight. ${
+                opensUtc ? "T+0 is the object's nominal reentry time." : "T+0 is when the app was opened."
+              }`}
+            >
+              <span className="legend-swatch night" />
+              Night at {fmtUtc(new Date(globeClockMs).toISOString())}
+            </span>
           )}
         </div>
       )}

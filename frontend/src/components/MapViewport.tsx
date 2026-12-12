@@ -20,6 +20,13 @@ import {
   type SpaceTrailSegment,
 } from "../utils/spaceOrbits";
 import {
+  inEarthShadow,
+  NIGHT_BAND_OPACITY,
+  nightCapsGeoJSON,
+  splitPathBySunlight,
+  sunDirection,
+} from "../utils/sun";
+import {
   GLOBAL_PLANE_ATLAS_URL,
   GLOBAL_PLANE_MAPPING,
 } from "../utils/spaceIcons";
@@ -333,6 +340,63 @@ function dashedRing3D(poly: number[][], z: number, dashKm = 22, gapKm = 14): [nu
   return dashes;
 }
 
+// Night side of the globe: MapLibre fill caps under the place labels, so they stay readable
+const NIGHT_SOURCE = "night-side";
+const NIGHT_LAYER = "night-side-fill";
+
+function applyNightSide(
+  map: maplibregl.Map,
+  data: GeoJSON.FeatureCollection,
+  visible: boolean
+): void {
+  try {
+    const src = map.getSource(NIGHT_SOURCE) as maplibregl.GeoJSONSource | undefined;
+    if (src) src.setData(data);
+    else map.addSource(NIGHT_SOURCE, { type: "geojson", data });
+    if (!map.getLayer(NIGHT_LAYER)) {
+      const beforeId = map
+        .getStyle()
+        .layers.find((l) => l.type === "symbol" || l.id === "place-labels")?.id;
+      map.addLayer(
+        {
+          id: NIGHT_LAYER,
+          type: "fill",
+          source: NIGHT_SOURCE,
+          paint: { "fill-color": "#01030c", "fill-opacity": NIGHT_BAND_OPACITY, "fill-antialias": false },
+        },
+        beforeId
+      );
+    }
+    map.setLayoutProperty(NIGHT_LAYER, "visibility", visible ? "visible" : "none");
+  } catch {
+    // Style mid-load: style.load re-applies it
+  }
+}
+
+/** The atmosphere's lit limb follows the light: point it at the sun (MapLibre's globe frame). */
+function applySunLight(map: maplibregl.Map, utcMs: number, globe: boolean): void {
+  if (!globe) {
+    try {
+      map.setLight({ anchor: "viewport", position: [1.15, 210, 30] }); // MapLibre's default
+    } catch {
+      // Style mid-load
+    }
+    return;
+  }
+  const [ex, ey, ez] = sunDirection(utcMs); // x to 0°E, y to 90°E, z north
+  // MapLibre's globe: x to 90°E, y north, z to 0°E; light position is [r, azimuth, polar]
+  const sx = ey;
+  const sy = ez;
+  const sz = ex;
+  const polar = (Math.acos(Math.max(-1, Math.min(1, -sz))) * 180) / Math.PI;
+  const azimuth = (Math.atan2(sx, -sy) * 180) / Math.PI;
+  try {
+    map.setLight({ anchor: "map", position: [1.5, (azimuth + 360) % 360, polar] });
+  } catch {
+    // Style mid-load
+  }
+}
+
 function applyProjectionAndAtmosphere(
   map: maplibregl.Map,
   globe: boolean,
@@ -409,6 +473,8 @@ interface MapViewportProps {
   heldBandIds: string[];
   /** Space mode (Space tab open on the globe): draw only the space layers, not the airspace scenario. */
   spaceMode: boolean;
+  /** UTC (ms) of the globe's clock: where the sun is, for the night side and the Earth's shadow */
+  globeClockMs: number;
   /** Spotlight: strip traffic and labels so the closures read, and frame the static footprint top-down. */
   spotlight: boolean;
   /** Screen space the side panels cover, kept clear when framing. */
@@ -618,6 +684,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   onStopFollowFlight,
   heldBandIds,
   spaceMode,
+  globeClockMs,
   spotlight,
   insetLeft,
   insetRight,
@@ -645,6 +712,16 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   const [mapZoom, setMapZoom] = useState<number>(5.7);
   const [mapCenter, setMapCenter] = useState<[number, number]>([-71.5, 21.7]);
   const [isGlobeMode, setIsGlobeMode] = useState<boolean>(false);
+
+  // The sun moves 0.25 degrees a minute: recompute it once a minute of the globe's clock
+  const sunMinute = Math.floor(globeClockMs / 60000);
+  const sunVec = useMemo(() => sunDirection(sunMinute * 60000), [sunMinute]);
+  const nightCaps = useMemo(() => nightCapsGeoJSON(sunMinute * 60000), [sunMinute]);
+  const nightStateRef = useRef<{ caps: GeoJSON.FeatureCollection; utcMs: number; globe: boolean }>({
+    caps: nightCaps,
+    utcMs: sunMinute * 60000,
+    globe: false,
+  });
 
   useEffect(() => {
     dropPinModeRef.current = dropPinMode;
@@ -706,6 +783,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
     map.on("style.load", () => {
       applySkyAndTerrain(map, mapThemeRef.current, terrainExagRef.current);
+      const night = nightStateRef.current;
+      applyNightSide(map, night.caps, night.globe);
+      applySunLight(map, night.utcMs, night.globe);
       if (isGlobeRef.current) {
         applyProjectionAndAtmosphere(
           map,
@@ -780,6 +860,15 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         : buildTerrainStyle(mapTheme, terrainExagRef.current);
     map.setStyle(nextStyle);
   }, [mapTheme]);
+
+  // Night side and sunlit atmosphere follow the globe's clock; shown on the globe only
+  useEffect(() => {
+    nightStateRef.current = { caps: nightCaps, utcMs: sunMinute * 60000, globe: isGlobeMode };
+    const map = mapRef.current;
+    if (!map) return;
+    applyNightSide(map, nightCaps, isGlobeMode);
+    applySunLight(map, sunMinute * 60000, isGlobeMode);
+  }, [nightCaps, sunMinute, isGlobeMode]);
 
   // Adjust 3D mountain terrain relief in real time without reloading tiles
   useEffect(() => {
@@ -2261,15 +2350,30 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         ? propagatedAll.filter((s) => globeVisible(s.lon, s.lat, s.altMetersVisual))
         : propagatedAll;
 
-      const orbitRingSegments: OrbitRingPath[] = [];
+      // In the Earth's shadow: dimmed, as an observer would see it (true altitude, not the drawn one)
+      const shadowed = new Set(
+        propagatedAll
+          .filter((s) => inEarthShadow(s.lon, s.lat, s.obj.altKm, sunVec))
+          .map((s) => s.obj.id)
+      );
+      const trueAltKm = (pt: [number, number, number]) => pt[2] / (1000 * ORBIT_VISUAL_EXAGGERATION);
+      const SHADOW_TINT: [number, number, number, number] = [74, 84, 118, 255];
+      const LIT_TINT: [number, number, number, number] = [255, 255, 255, 255];
+      const meshColor = (d: PropagatedSpaceObject) => (shadowed.has(d.obj.id) ? SHADOW_TINT : LIT_TINT);
+
+      const orbitRingSegments: (OrbitRingPath & { lit: boolean })[] = [];
       for (const obj of activeCatalog) {
         if (!obj.showOrbitRing) continue;
-        orbitRingSegments.push(...buildOrbitRingSegments(obj, currentTimeMin, globeVisible));
+        for (const seg of buildOrbitRingSegments(obj, currentTimeMin, globeVisible)) {
+          splitPathBySunlight(seg.path, sunVec, trueAltKm).forEach((run, i) =>
+            orbitRingSegments.push({ ...seg, id: `${seg.id}-${i}`, path: run.path, lit: run.lit })
+          );
+        }
       }
 
       if (orbitRingSegments.length > 0) {
         layers.push(
-          new PathLayer<OrbitRingPath>({
+          new PathLayer<OrbitRingPath & { lit: boolean }>({
             id: "space-orbit-rings",
             data: orbitRingSegments,
             pickable: false,
@@ -2277,23 +2381,29 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             getPath: (d) => d.path,
             getWidth: (d) =>
               d.kind === "station" ? 1.6 : d.kind === "debris" ? 1.0 : 0.9,
+            // Through the Earth's shadow the ring fades to a third
             getColor: (d) => {
-              if (d.kind === "station") return [34, 211, 238, 125];
-              if (d.kind === "debris") return [251, 113, 133, 75];
-              return [96, 165, 250, 65];
+              const k = d.lit ? 1 : 0.32;
+              if (d.kind === "station") return [34, 211, 238, 125 * k];
+              if (d.kind === "debris") return [251, 113, 133, 75 * k];
+              return [96, 165, 250, 65 * k];
             },
           })
         );
       }
 
-      const spaceTrails: SpaceTrailSegment[] = [];
+      const spaceTrails: (SpaceTrailSegment & { lit: boolean })[] = [];
       for (const obj of activeCatalog) {
         const trailDeg = obj.kind === "station" || obj.kind === "satellite" ? 14 : 9;
-        spaceTrails.push(...buildSpaceMotionTrail(obj, currentTimeMin, trailDeg, globeVisible));
+        for (const seg of buildSpaceMotionTrail(obj, currentTimeMin, trailDeg, globeVisible)) {
+          splitPathBySunlight(seg.path, sunVec, trueAltKm).forEach((run, i) =>
+            spaceTrails.push({ ...seg, id: `${seg.id}-${i}`, path: run.path, lit: run.lit })
+          );
+        }
       }
       if (spaceTrails.length > 0) {
         layers.push(
-          new PathLayer<SpaceTrailSegment>({
+          new PathLayer<SpaceTrailSegment & { lit: boolean }>({
             id: "space-motion-trails",
             data: spaceTrails,
             pickable: false,
@@ -2302,9 +2412,10 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             getWidth: (d) =>
               d.kind === "station" ? 2.4 : d.kind === "satellite" ? 1.8 : 1.2,
             getColor: (d) => {
-              if (d.kind === "station") return [34, 211, 238, 215];
-              if (d.kind === "debris") return [251, 113, 133, 185];
-              return [125, 211, 252, 165];
+              const k = d.lit ? 1 : 0.32;
+              if (d.kind === "station") return [34, 211, 238, 215 * k];
+              if (d.kind === "debris") return [251, 113, 133, 185 * k];
+              return [125, 211, 252, 165 * k];
             },
           })
         );
@@ -2428,6 +2539,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             lines: [
               `Altitude ${Math.round(s.obj.altKm)} km · inclination ${s.obj.inclinationDeg.toFixed(1)}°`,
               `${s.speedKmS.toFixed(2)} km/s · period ${s.obj.periodMin.toFixed(1)} min`,
+              shadowed.has(s.obj.id) ? "In the Earth's shadow now" : "In sunlight now",
               s.obj.riskNote,
             ],
           });
@@ -2446,11 +2558,12 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             sizeScale: stationScale,
             getPosition: (d) => [d.lon, d.lat, d.altMetersVisual],
             getOrientation: (d) => [0, -d.headingDeg, 0],
-            getColor: [255, 255, 255, 255],
+            getColor: meshColor,
             onHover: handleSpaceHover,
             updateTriggers: {
               getPosition: [currentTimeMin],
               getOrientation: [currentTimeMin],
+              getColor: [currentTimeMin, sunMinute],
             },
           })
         );
@@ -2466,11 +2579,12 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             sizeScale: satelliteScale,
             getPosition: (d) => [d.lon, d.lat, d.altMetersVisual],
             getOrientation: (d) => [0, -d.headingDeg, 0],
-            getColor: [255, 255, 255, 255],
+            getColor: meshColor,
             onHover: handleSpaceHover,
             updateTriggers: {
               getPosition: [currentTimeMin],
               getOrientation: [currentTimeMin],
+              getColor: [currentTimeMin, sunMinute],
             },
           })
         );
@@ -2486,11 +2600,12 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             sizeScale: constellationScale,
             getPosition: (d) => [d.lon, d.lat, d.altMetersVisual],
             getOrientation: (d) => [0, -d.headingDeg, 0],
-            getColor: [255, 255, 255, 255],
+            getColor: meshColor,
             onHover: handleSpaceHover,
             updateTriggers: {
               getPosition: [currentTimeMin],
               getOrientation: [currentTimeMin],
+              getColor: [currentTimeMin, sunMinute],
             },
           })
         );
@@ -2508,9 +2623,10 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             lineWidthMinPixels: 1.0,
             getPosition: (d) => [d.lon, d.lat, d.altMetersVisual],
             getRadius: 7.5,
-            getLineColor: [251, 113, 133, 150],
+            getLineColor: (d) => [251, 113, 133, shadowed.has(d.obj.id) ? 55 : 150],
             updateTriggers: {
               getPosition: [currentTimeMin],
+              getLineColor: [currentTimeMin, sunMinute],
             },
           }),
           new SimpleMeshLayer<PropagatedSpaceObject>({
@@ -2525,11 +2641,12 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               -d.headingDeg,
               (currentTimeMin * 65 + d.obj.raanDeg) % 360,
             ],
-            getColor: [255, 255, 255, 255],
+            getColor: meshColor,
             onHover: handleSpaceHover,
             updateTriggers: {
               getPosition: [currentTimeMin],
               getOrientation: [currentTimeMin],
+              getColor: [currentTimeMin, sunMinute],
             },
           })
         );
@@ -2813,6 +2930,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     spaceCatalog,
     heldBandIds,
     spaceMode,
+    sunVec,
+    sunMinute,
     spotlight,
     watchTrack,
     breakupCloud,

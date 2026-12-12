@@ -36,6 +36,8 @@ import { fmtUtc } from "./components/WatchlistTab";
 import { breakupFx, fxPlaybackRate } from "./utils/explosionFx";
 import { nearMissPlaybackRate } from "./utils/nearMiss";
 import { ascentRealSec } from "./utils/ascentFx";
+import { hazardArea } from "./utils/hazardArea";
+import { windAt } from "./utils/windFlow";
 import type {
   BreakupEventKey,
   ConjunctionsResponse,
@@ -84,13 +86,20 @@ const DEFAULT_BREAKUP_ALT_KM: Record<string, number> = {
 };
 
 // Guided tour: the reentry story first (static closure, forecast plan, re-plan on the breakup
-// seen, reopening, independent check), then a launch accident on the ML surrogate. Bodies read
-// their numbers from the plan on screen, so they stay right when the model changes.
+// seen, reopening, independent check), then a launch accident (the climb into the breakup, the
+// winds drifting the debris, where it lands), then worse weather on the ML surrogate. Bodies
+// read their numbers from the plan on screen, so they stay right when the model changes.
 interface TourContext {
   sim: SimulationResponse | null;
   safety: SafetyState;
 }
 const fmtKm2 = (km2: number) => `${Math.round(km2).toLocaleString()} km²`;
+/** "from 254° at 89 kt" for the wind at altM */
+const fmtWind = (sim: SimulationResponse, altM: number) => {
+  const { u, v } = windAt(sim.wind_profile, altM, 1, 0);
+  const from = Math.round(((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360);
+  return `from ${from}° at ${Math.round(Math.hypot(u, v) * 1.94384)} kt`;
+};
 const TOUR: { title: string; body: (c: TourContext) => string }[] = [
   {
     title: "Today: one static closure",
@@ -144,13 +153,54 @@ const TOUR: { title: string; body: (c: TourContext) => string }[] = [
     },
   },
   {
-    title: "Launch accidents too, in milliseconds",
+    title: "Launch accidents too",
+    body: ({ sim }) => {
+      const a = sim?.ascent;
+      const top = a?.points[a.points.length - 1];
+      return `A booster climbs${a ? ` for ${Math.round(a.duration_s)} s` : ""} and breaks up over the Caribbean${
+        top ? ` at ${Math.round(top[2] / 1000)} km and ${(top[4] / 1000).toFixed(1)} km/s` : ""
+      }. Telemetry sees it happen, so the 4D plan is issued from T+0. Fragments glow white-hot and cool as drag slows them; the volumes grow in where they fall.`;
+    },
+  },
+  {
+    title: "Winds turn and strengthen with height",
     body: ({ sim }) =>
-      `A launch breakup over the Caribbean in worse conditions: winds 1.8×, uncertainty 1.9×, a 10⁻⁸ target. The ML surrogate re-plans in ${
+      `The blue streaks are the wind at each band's height, drawn 20× faster than it blows${
+        sim?.wind_profile.length
+          ? `: ${fmtWind(sim, 3000)} near FL100, ${fmtWind(sim, 12300)} at FL400`
+          : ""
+      }. That shear pushes the debris sideways as it falls through the bands, so each band's closure sits in a different place.`,
+  },
+  {
+    title: "Where it lands: a hazard area for ships",
+    body: ({ sim }) => {
+      const fp = sim?.debris_footprint;
+      const h = hazardArea(fp);
+      if (!fp || !h) return "Every surviving fragment's touchdown builds the debris footprint, and a dashed outline marks the surface hazard area.";
+      return `Every surviving fragment's touchdown builds the glowing footprint: ${fp.impacts.length.toLocaleString()} of ${fp.fragments.toLocaleString()} are down within the hour. The dashed outline is the surface hazard area for ships, where 99% come down: ${fmtKm2(
+        Math.round(h.areaKm2 / 100) * 100
+      )}, in force T+${Math.floor(h.fromMin)} to T+${Math.ceil(h.toMin)}.`;
+    },
+  },
+  {
+    title: "Worse weather, re-planned in milliseconds",
+    body: ({ sim }) =>
+      `The same launch breakup in worse conditions: winds 1.8×, uncertainty 1.9×, a 10⁻⁸ target. The ML surrogate re-plans in ${
         sim?.engine_metrics.engine_used === "surrogate" ? `${Math.round(sim.engine_metrics.compute_time_ms)} ms` : "milliseconds"
       }; the compare view shows the static box against the 4D volumes.`,
   },
 ];
+
+/** The launch steps of the tour: the Caribbean breakup on Monte Carlo, whose hazard area is the
+ * one to issue (the ML preview's is smaller) */
+const TOUR_LAUNCH: Partial<SimulationRequest> = {
+  scenario_id: "caribbean_breakup",
+  custom_breakup_lat: undefined,
+  custom_breakup_lon: undefined,
+  engine: "monte_carlo",
+  breakup_alt_km: 68.0,
+};
+const TOUR_CLIMB_STEP = 5;
 
 const TOUR_REENTRY: Partial<SimulationRequest> = {
   scenario_id: "iberian_reentry",
@@ -694,6 +744,8 @@ export const App: React.FC = () => {
   }, [isPlaying, stopClimb]);
   useEffect(() => stopClimb(), [sim, stopClimb]);
 
+  // The tour's launch step replays the climb once the launch plan it asked for has arrived
+  const tourClimbRef = useRef<SimulationRequest | null>(null);
   const handleReplayBreakup = useCallback(() => {
     setCurrentTimeMin(0);
     blastShotRef.current = null;
@@ -752,6 +804,12 @@ export const App: React.FC = () => {
       blastHoldRef.current = window.setTimeout(() => setIsPlaying(true), duration + 150);
     }
   }, [sim, isGlobeMode, spotlight, followFlight, verticalScale, stopClimb]);
+
+  useEffect(() => {
+    if (!sim || !tourClimbRef.current || simRequestRef.current !== tourClimbRef.current) return;
+    tourClimbRef.current = null;
+    handleReplayBreakup();
+  }, [sim, handleReplayBreakup]);
 
   useEffect(() => {
     const shot = blastShotRef.current;
@@ -929,13 +987,17 @@ export const App: React.FC = () => {
   const applyDemoStep = useCallback((stepIdx: number | null) => {
     setDemoStep(stepIdx);
     setDropPinMode(false);
-    // Only touch the request when it changes, so stepping doesn't re-run the same plan
+    // A climb still playing from the launch step would start the clock when it ends
+    stopClimb();
+    tourClimbRef.current = null;
+    // The step's plan on default settings (stepping back from the worse-weather step resets
+    // them); the request is only touched when it changes, so stepping doesn't re-run a plan
     const ensure = (patch: Partial<SimulationRequest>) =>
-      setRequest((prev) =>
-        (Object.keys(patch) as (keyof SimulationRequest)[]).every((k) => prev[k] === patch[k])
-          ? prev
-          : { ...prev, ...patch }
-      );
+      setRequest((prev) => {
+        const next = { ...DEFAULT_REQUEST, ...patch };
+        const keys = new Set([...Object.keys(prev), ...Object.keys(next)]) as Set<keyof SimulationRequest>;
+        return [...keys].every((k) => prev[k] === next[k]) ? prev : next;
+      });
     const at = (t: number, playing: boolean) => {
       setCurrentTimeMin(t);
       setIsPlaying(playing);
@@ -990,7 +1052,28 @@ export const App: React.FC = () => {
       setSpotlight(false);
       setShowVerticalRadar(false);
       at(24, true);
-    } else if (stepIdx === 5) {
+    } else if (stepIdx === TOUR_CLIMB_STEP) {
+      setViewMode("daos");
+      setSpotlight(false);
+      setShowVerticalRadar(false);
+      // Always a new request, so the plan is fetched again and the climb replays when it lands
+      const launch = { ...DEFAULT_REQUEST, ...TOUR_LAUNCH };
+      tourClimbRef.current = launch;
+      setRequest(launch);
+      at(0, false);
+    } else if (stepIdx === 6) {
+      ensure(TOUR_LAUNCH);
+      setViewMode("daos");
+      setSpotlight(false);
+      setShowVerticalRadar(true);
+      at(5, true);
+    } else if (stepIdx === 7) {
+      ensure(TOUR_LAUNCH);
+      setViewMode("daos");
+      setSpotlight(false);
+      setShowVerticalRadar(false);
+      at(26, true);
+    } else if (stepIdx === 8) {
       setViewMode("compare");
       setSpotlight(false);
       setShowVerticalRadar(true);
@@ -1004,7 +1087,7 @@ export const App: React.FC = () => {
       });
       at(14, true);
     }
-  }, []);
+  }, [stopClimb]);
 
   const handleOpenNotam = useCallback(async () => {
     setNotamOpen(true);

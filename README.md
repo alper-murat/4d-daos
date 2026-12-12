@@ -199,3 +199,5 @@ cd frontend && npm run build
 | `D` | Spotlight the closures: hide traffic and labels, frame the static footprint |
 | `F` | Hide panels |
 | `?` | Keyboard shortcuts and a suggested walkthrough |
+
+The **guided tour** (book icon, top right) runs the story in nine stops. The Iberia reentry goes from the static closure to the forecast plan, the re-plan once the breakup is seen, the reopening and the independent check. Then a Caribbean launch breakup: the climb into the breakup, the winds by height drifting the debris, the footprint and the surface hazard area for ships, and the same breakup in worse weather on the ML surrogate. Each stop reads its numbers from the plan on screen.

@@ -2,6 +2,7 @@ import React from "react";
 import { Pause, Play, RotateCcw } from "lucide-react";
 import type { SimulationResponse } from "../types";
 import { closedShareAt, snapToSlot } from "../closure";
+import { fmtCountdown } from "../utils/ascentFx";
 
 interface PlaybackBarProps {
   currentTimeMin: number;
@@ -12,6 +13,8 @@ interface PlaybackBarProps {
   onReset: () => void;
   onSeek: (tMin: number) => void;
   onChangeSpeed: (spd: number) => void;
+  /** While the climb to the breakup plays: seconds to the breakup (negative) */
+  countdownSec?: number | null;
 }
 
 export const PlaybackBar: React.FC<PlaybackBarProps> = ({
@@ -23,6 +26,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   onReset,
   onSeek,
   onChangeSpeed,
+  countdownSec = null,
 }) => {
   const snappedMin = snapToSlot(currentTimeMin);
   const closedNowPct = sim ? Math.round(closedShareAt(sim, snappedMin) * 100) : null;
@@ -66,11 +70,17 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
 
       <div style={{ minWidth: 84 }}>
         <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-          {hasWindow ? "Since window opens" : "Since breakup"}
+          {countdownSec !== null ? "Climb to breakup" : hasWindow ? "Since window opens" : "Since breakup"}
         </div>
-        <div className="mono" style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text-primary)" }}>
-          T+{String(mins).padStart(2, "0")}:{String(secs).padStart(2, "0")}
-        </div>
+        {countdownSec !== null ? (
+          <div className="mono" style={{ fontSize: 13.5, fontWeight: 700, color: "#fdba74" }}>
+            {fmtCountdown(countdownSec)}
+          </div>
+        ) : (
+          <div className="mono" style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text-primary)" }}>
+            T+{String(mins).padStart(2, "0")}:{String(secs).padStart(2, "0")}
+          </div>
+        )}
       </div>
 
       {/* Annotated Milestone Scrubber */}

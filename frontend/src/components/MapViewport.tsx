@@ -54,6 +54,7 @@ import {
   type MeteorFragment,
 } from "../utils/meteorGraphics";
 import { debrisColor, fragmentEventsFrame, type FxSegment } from "../utils/fragmentFx";
+import { ascentFrame, ascentPath } from "../utils/ascentFx";
 import { fmtMiss, fmtSimTime, nearMissKept, nearMissPlanText } from "../utils/nearMiss";
 import { morphClosures, type DisplaySlice } from "../utils/closureMorph";
 import { slicesByBand } from "../closure";
@@ -507,6 +508,8 @@ interface MapViewportProps {
   /** The near-miss picked to be played: the camera flies to it */
   nearMissFocus?: { callsign: string; nonce: number } | null;
   onFocusNearMiss?: (callsign: string) => void;
+  /** While the climb to the breakup plays: seconds to the breakup (negative), else null */
+  ascentSec?: number | null;
 }
 
 /** A near-miss is played from this long before it to this long after (sim minutes) */
@@ -720,6 +723,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   nearMisses,
   nearMissFocus,
   onFocusNearMiss,
+  ascentSec = null,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -1169,6 +1173,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     if (!overlayRef.current || !sim) return;
 
     const layers: unknown[] = [];
+    // The climb to the breakup is playing: the clock waits at T+0 and the breakup has not
+    // happened yet, so its explosion, fragments and label are not drawn
+    const climbing = ascentSec != null && !!sim.ascent;
     const globeVisible = isGlobeMode
       ? createGlobeVisibilityTester(
           mapCenter[0],
@@ -2128,8 +2135,133 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       );
     }
 
-    // 7. Pre-Breakup Rocket Entry Plasma Arc (glow + plasma + white-hot core)
-    if (sim.rocket_trajectory && sim.rocket_trajectory.length >= 2) {
+    // 7. The path to the breakup. A launch anomaly climbs from its pad (utils/ascentFx.ts):
+    // while the climb plays, a smoke trail, a glowing exhaust streak and the flame at its head;
+    // afterwards the trail it left, fading. A reentry: the plasma arc of its descent.
+    const ascent = sim.ascent && sim.ascent.points.length >= 2 ? sim.ascent : null;
+    if (ascent && climbing && ascentSec != null) {
+      const af = ascentFrame(ascent, ascentSec, verticalScale);
+      layers.push(
+        new IconLayer<FxSprite>({
+          id: "ascent-pad-smoke",
+          data: af.padSmoke,
+          pickable: false,
+          billboard: true,
+          iconAtlas: FX_ATLAS_URL,
+          iconMapping: FX_ICON_MAPPING,
+          sizeUnits: "pixels",
+          getPosition: (d) => d.position,
+          getIcon: (d) => d.icon,
+          getSize: (d) => d.sizePx,
+          getColor: (d) => d.color,
+        }),
+        new PathLayer<[number, number, number][]>({
+          id: "ascent-smoke-trail",
+          // Face the camera: the climb is near vertical, and a path widened along the ground has no width
+          billboard: true,
+          data: af.smoke.length >= 2 ? [af.smoke] : [],
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [226, 232, 240, 105],
+          getWidth: 4.5,
+          capRounded: true,
+          jointRounded: true,
+          // The closures, not yet faded in at T+0, would hide it behind them
+          parameters: OVERLAY_PARAMS,
+        }),
+        new PathLayer<[number, number, number][]>({
+          id: "ascent-exhaust",
+          billboard: true,
+          data: af.exhaust.length >= 2 ? [af.exhaust] : [],
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [251, 146, 60, 190],
+          getWidth: 3.4,
+          capRounded: true,
+          jointRounded: true,
+          parameters: ADDITIVE_PARAMS,
+        }),
+        new PathLayer<[number, number, number][]>({
+          id: "ascent-flame",
+          billboard: true,
+          data: af.flame.length >= 2 ? [af.flame] : [],
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [255, 245, 230, 240],
+          getWidth: 1.8,
+          capRounded: true,
+          parameters: ADDITIVE_PARAMS,
+        }),
+        new IconLayer<FxSprite>({
+          id: "ascent-glow",
+          data: af.glow,
+          pickable: false,
+          billboard: true,
+          iconAtlas: FX_ATLAS_URL,
+          iconMapping: FX_ICON_MAPPING,
+          sizeUnits: "pixels",
+          getPosition: (d) => d.position,
+          getIcon: (d) => d.icon,
+          getSize: (d) => d.sizePx,
+          getAngle: (d) => d.angle ?? 0,
+          getColor: (d) => d.color,
+          parameters: ADDITIVE_PARAMS,
+        }),
+        new TextLayer<{ position: [number, number, number]; text: string; small: boolean }>({
+          id: "ascent-labels",
+          data: [
+            { position: af.head, text: af.label, small: false },
+            ...(ascent.launch_site ? [{ position: af.pad, text: ascent.launch_site, small: true }] : []),
+          ],
+          pickable: false,
+          getPosition: (d) => d.position,
+          getText: (d) => d.text,
+          getSize: (d) => (d.small ? 10 : 11.5),
+          getColor: (d) => (d.small ? [203, 213, 225, 220] : [254, 215, 170, 255]),
+          getTextAnchor: "start",
+          getAlignmentBaseline: "center",
+          getPixelOffset: (d) => (d.small ? [10, 10] : [16, 0]),
+          fontFamily: "JetBrains Mono, monospace",
+          fontWeight: 600,
+          background: true,
+          getBackgroundColor: [17, 18, 21, 200],
+          backgroundPadding: [5, 3],
+          parameters: OVERLAY_PARAMS,
+        })
+      );
+    } else if (ascent) {
+      // The trail the climb left: a faint contrail from the pad to the breakup
+      const trail = [ascentPath(ascent, verticalScale)];
+      layers.push(
+        new PathLayer<[number, number, number][]>({
+          id: "ascent-trail",
+          billboard: true,
+          data: trail,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [226, 232, 240, 55],
+          getWidth: 3.2,
+          capRounded: true,
+          jointRounded: true,
+          parameters: OVERLAY_PARAMS,
+        }),
+        new PathLayer<[number, number, number][]>({
+          id: "ascent-trail-core",
+          billboard: true,
+          data: trail,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [254, 215, 170, 120],
+          getWidth: 1,
+          parameters: OVERLAY_PARAMS,
+        })
+      );
+    } else if (sim.rocket_trajectory && sim.rocket_trajectory.length >= 2) {
       const arcData = [
         sim.rocket_trajectory.map(([lon, lat, alt]) => [lon, lat, alt * verticalScale]),
       ];
@@ -2336,7 +2468,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     // The falling fragments themselves (9a) are coloured by heat: white-hot while high and
     // fast, cooling through orange to grey debris as drag slows them
     const fxZoom = Math.max(0.25, Math.min(3, Math.pow(2, (mapZoom - 5.7) * 0.8)));
-    const fragFx = fragmentEventsFrame(sim.fragment_events, currentTimeMin, verticalScale, fxZoom);
+    const fragFx = fragmentEventsFrame(climbing ? [] : sim.fragment_events, currentTimeMin, verticalScale, fxZoom);
     const onGlobe = <T,>(items: T[], pos: (d: T) => [number, number, number]): T[] =>
       globeVisible
         ? items.filter((d) => {
@@ -2400,7 +2532,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     const tipPos: [number, number, number] = [blastLon, blastLat, blastAltM * verticalScale];
     const tau = fx ? currentTimeMin - fx.tMin : -1;
     if (!globeVisible || globeVisible(tipPos[0], tipPos[1], tipPos[2])) {
-      if (fx && tau >= 0) {
+      if (fx && tau >= 0 && !climbing) {
         const ex = explosionFrame(fx, tau, verticalScale, fxZoom, sim.scenario.heading_deg);
         if (ex.groundFlash.length > 0) {
           layers.push(
@@ -2532,7 +2664,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
     // 9a. The falling fragments, drawn over the explosion so they show leaving its smoke
     const interpolatedMeteors = interpolateDebrisParticles(
-      sim.debris_frames,
+      climbing ? [] : sim.debris_frames,
       currentTimeMin,
       sim.scenario.heading_deg
     );
@@ -2759,7 +2891,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       pixelOffset: [number, number];
       anchor: "start" | "middle";
     }[] = [];
-    const labelAlpha = fx && tau >= 0 ? fxLabelAlpha(tau) : 1;
+    const labelAlpha = climbing ? 0 : fx && tau >= 0 ? fxLabelAlpha(tau) : 1;
     if (labelAlpha > 0.02) {
       skyLabels.push({
         position: tipPos,
@@ -3489,6 +3621,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     nearMisses,
     nearMissFocus,
     onFocusNearMiss,
+    ascentSec,
   ]);
 
   return (

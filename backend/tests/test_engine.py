@@ -943,3 +943,35 @@ def test_reentry_replans_on_the_breakup_seen_and_still_passes_the_check() -> Non
     assert check["passed"] is True and check["contained_pct"] >= 99.0
     notam = client.post("/api/notam", json={**body, "replan_on_breakup": True}).json()["notam_text"]
     assert "AMENDED T+04M: BREAKUP OBSERVED T+3M" in notam
+
+
+def test_ascent_climbs_from_the_pad_to_the_breakup() -> None:
+    import math
+
+    body = client.post(
+        "/api/simulate",
+        json={"scenario_id": "cape_canaveral_abort", "engine": "surrogate", "breakup_alt_km": 62.0},
+    ).json()
+    ascent = body["ascent"]
+    scen = body["scenario"]
+    assert ascent["launch_site"] == "LC-39A"
+    pts = ascent["points"]
+    # From the pad on the ground at liftoff ...
+    assert pts[0][2] == 0.0 and abs(pts[0][3] + ascent["duration_s"]) < 0.01
+    assert abs(pts[0][0] - scen["launch_site"]["lon"]) < 1e-3
+    assert abs(pts[0][1] - scen["launch_site"]["lat"]) < 1e-3
+    # ... to the breakup point, height and speed at T+0
+    assert pts[-1][:2] == [scen["breakup_lon"], scen["breakup_lat"]]
+    assert pts[-1][2] == 62000.0 and pts[-1][3] == 0.0
+    assert abs(pts[-1][4] - math.hypot(scen["initial_speed_ms"], scen["initial_vz_ms"])) < 2.0
+    assert body["rocket_trajectory"][-1] == pts[-1][:3]
+    # Time runs forward, and the climb crests only just above the breakup
+    assert all(b[3] > a[3] for a, b in zip(pts, pts[1:]))
+    assert max(p[2] for p in pts) < 62000.0 * 1.03
+    assert 60.0 < ascent["duration_s"] < 300.0
+
+    # No pad in the scenario: the climb starts up-track; reentries have none
+    carib = client.post("/api/simulate", json={"scenario_id": "caribbean_breakup", "engine": "surrogate"}).json()
+    assert carib["ascent"]["launch_site"] is None and carib["ascent"]["points"][0][2] == 0.0
+    iberia = client.post("/api/simulate", json={"scenario_id": "iberian_reentry", "engine": "surrogate"}).json()
+    assert iberia["ascent"] is None

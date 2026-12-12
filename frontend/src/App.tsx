@@ -35,6 +35,7 @@ import { fmtOdds } from "./components/ConjunctionsTab";
 import { fmtUtc } from "./components/WatchlistTab";
 import { breakupFx, fxPlaybackRate } from "./utils/explosionFx";
 import { nearMissPlaybackRate } from "./utils/nearMiss";
+import { ascentRealSec } from "./utils/ascentFx";
 import type {
   BreakupEventKey,
   ConjunctionsResponse,
@@ -659,12 +660,62 @@ export const App: React.FC = () => {
   // is there, play through the fireball, then pull back to the closures as the fragments fall
   const blastShotRef = useRef<{ tBreak: number; view: MapViewConfig } | null>(null);
   const blastHoldRef = useRef<number | null>(null);
+
+  // A launch anomaly first climbs from its pad to the breakup (utils/ascentFx.ts): the clock
+  // waits at T+0 while it plays, counting down, then starts. Playing or seeking skips it.
+  const [ascentSec, setAscentSec] = useState<number | null>(null);
+  const ascentRunRef = useRef<{ start: number; durationS: number; realS: number } | null>(null);
+  const stopClimb = useCallback(() => {
+    ascentRunRef.current = null;
+    setAscentSec(null);
+  }, []);
+  const climbing = ascentSec !== null;
+  useEffect(() => {
+    if (!climbing) return;
+    let rafId = 0;
+    const tick = (now: number) => {
+      const run = ascentRunRef.current;
+      if (!run) return;
+      const k = (now - run.start) / (run.realS * 1000);
+      if (k >= 1) {
+        ascentRunRef.current = null;
+        setAscentSec(null);
+        setIsPlaying(true);
+        return;
+      }
+      setAscentSec(-run.durationS * (1 - Math.max(0, k)));
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [climbing]);
+  useEffect(() => {
+    if (isPlaying && ascentRunRef.current) stopClimb();
+  }, [isPlaying, stopClimb]);
+  useEffect(() => stopClimb(), [sim, stopClimb]);
+
   const handleReplayBreakup = useCallback(() => {
     setCurrentTimeMin(0);
     blastShotRef.current = null;
     if (blastHoldRef.current) window.clearTimeout(blastHoldRef.current);
+    stopClimb();
     const fx = breakupFx(sim);
-    if (!sim || !fx || isGlobeMode || spotlight || followFlight) return;
+    const ascent = sim?.ascent && fx && fx.tMin === 0 ? sim.ascent : null;
+    const startClimb = (delayMs: number): boolean => {
+      if (!ascent) return false;
+      setIsPlaying(false);
+      ascentRunRef.current = {
+        start: performance.now() + delayMs,
+        durationS: ascent.duration_s,
+        realS: ascentRealSec(ascent),
+      };
+      setAscentSec(-ascent.duration_s);
+      return true;
+    };
+    if (!sim || !fx || isGlobeMode || spotlight || followFlight) {
+      startClimb(0);
+      return;
+    }
 
     const mv = sim.scenario.map_view;
     const rad = Math.PI / 180;
@@ -696,8 +747,11 @@ export const App: React.FC = () => {
     setCameraBearing(bearing);
     setCameraCommand((prev) => ({ center, zoom, pitch, bearing, duration, seq: (prev?.seq ?? 0) + 1 }));
     blastShotRef.current = { tBreak: fx.tMin, view: mv };
-    blastHoldRef.current = window.setTimeout(() => setIsPlaying(true), duration + 150);
-  }, [sim, isGlobeMode, spotlight, followFlight, verticalScale]);
+    // The climb starts once the camera is there; without one, the clock does
+    if (!startClimb(duration + 150)) {
+      blastHoldRef.current = window.setTimeout(() => setIsPlaying(true), duration + 150);
+    }
+  }, [sim, isGlobeMode, spotlight, followFlight, verticalScale, stopClimb]);
 
   useEffect(() => {
     const shot = blastShotRef.current;
@@ -743,6 +797,7 @@ export const App: React.FC = () => {
       if (!nm) return;
       blastShotRef.current = null;
       if (blastHoldRef.current) window.clearTimeout(blastHoldRef.current);
+      stopClimb();
       setFollowFlight(false);
       setIsPlaying(false);
       // Start a little before, while the flight is still approaching
@@ -750,7 +805,7 @@ export const App: React.FC = () => {
       setNearMissFocus({ callsign, nonce: Date.now() });
       blastHoldRef.current = window.setTimeout(() => setIsPlaying(true), isGlobeMode ? 300 : 1800);
     },
-    [nearMisses, isGlobeMode]
+    [nearMisses, isGlobeMode, stopClimb]
   );
 
   // Smooth 60fps animation loop for 4D playback; it slows around the breakup so the
@@ -1114,6 +1169,7 @@ export const App: React.FC = () => {
         selectedConjunction={selectedConjunction}
         nearMisses={spotlight ? null : nearMisses}
         nearMissFocus={nearMissFocus}
+        ascentSec={ascentSec}
         onFocusNearMiss={handleShowNearMiss}
         onSelectConjunction={handleSelectConjunction}
         insetLeft={leftOpen ? 282 : 0}
@@ -1578,9 +1634,11 @@ export const App: React.FC = () => {
         onTogglePlay={() => setIsPlaying((p) => !p)}
         onReset={handleReplayBreakup}
         onSeek={(t) => {
+          stopClimb();
           setIsPlaying(false);
           setCurrentTimeMin(t);
         }}
+        countdownSec={ascentSec}
         onChangeSpeed={setSpeed}
       />
 

@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass
 import httpx
 
-from .models import MapViewConfig, ScenarioSummary, WindLayer
+from .models import AscentPath, LaunchSite, MapViewConfig, ScenarioSummary, WindLayer
 
 
 # Standard pressure level -> approximate geopotential altitude (m)
@@ -512,6 +512,7 @@ SCENARIOS: dict[str, ScenarioDefinition] = {
             heading_deg=72.0,
             initial_speed_ms=1750.0,
             initial_vz_ms=-190.0,
+            launch_site=LaunchSite(name="LC-39A", lat=28.6083, lon=-80.6041),
             map_view=MapViewConfig(
                 latitude=28.3,
                 longitude=-78.8,
@@ -580,38 +581,130 @@ def fetch_live_wind_profile(scenario_id: str) -> tuple[list[WindLayer], str]:
     return list(scenario.cached_wind), "cached-noaa-profile"
 
 
+# Climb time when the scenario has no pad to start from: the climb starts up-track instead
+ASCENT_DEFAULT_S = 140.0
+# A pad further than this from the breakup is not drawn as the start of the climb
+LAUNCH_SITE_MAX_KM = 600.0
+
+
+def build_ascent(scenario: ScenarioDefinition, breakup_alt_km: float, n_pts: int = 72) -> AscentPath | None:
+    """The climb from liftoff to the breakup, for launch anomalies (None for reentries).
+
+    Illustrative, not a flown trajectory. Along the ground the vehicle follows a curve from
+    the pad that ends on the breakup heading, its speed along it growing with the square of
+    the time since liftoff to the breakup speed. Its height rises from the pad as a quartic
+    (slow off the pad) that ends at the breakup altitude with the breakup's descent rate, so
+    it crests just before the breakup. Without a pad the climb starts up-track, ASCENT_DEFAULT_S before.
+    """
+    s = scenario.summary
+    if s.event_type != "launch_anomaly":
+        return None
+    km_per_deg_lat = (math.pi / 180.0) * 6371.0
+    km_per_deg_lon = km_per_deg_lat * math.cos(math.radians(s.breakup_lat))
+    heading = math.radians(s.heading_deg)
+    hx, hy = math.sin(heading), math.cos(heading)
+    vh0 = max(0.3, s.initial_speed_ms / 1000.0)  # km/s along the ground at breakup
+    vz0 = s.initial_vz_ms / 1000.0
+    z0 = breakup_alt_km
+
+    # Local plane in km, breakup at the origin
+    site = s.launch_site
+    start: tuple[float, float] | None = None
+    if site is not None:
+        sx = (site.lon - s.breakup_lon) * km_per_deg_lon
+        sy = (site.lat - s.breakup_lat) * km_per_deg_lat
+        if 5.0 <= math.hypot(sx, sy) <= LAUNCH_SITE_MAX_KM:
+            start = (sx, sy)
+    if start is None:
+        site = None
+        back = vh0 * ASCENT_DEFAULT_S / 3.0
+        start = (-hx * back, -hy * back)
+    d0 = math.hypot(*start)
+    k = d0 / 3.0
+    # Cubic Bezier: leaves the pad toward the breakup, arrives on the breakup heading
+    b0 = start
+    b1 = (start[0] * (1.0 - k / d0), start[1] * (1.0 - k / d0))
+    b2 = (-hx * k, -hy * k)
+    m = 400
+    curve: list[tuple[float, float]] = []
+    for j in range(m + 1):
+        t = j / m
+        a = 1.0 - t
+        curve.append(
+            (
+                a**3 * b0[0] + 3 * a * a * t * b1[0] + 3 * a * t * t * b2[0],
+                a**3 * b0[1] + 3 * a * a * t * b1[1] + 3 * a * t * t * b2[1],
+            )
+        )
+    cum = [0.0]
+    for j in range(1, m + 1):
+        cum.append(cum[-1] + math.hypot(curve[j][0] - curve[j - 1][0], curve[j][1] - curve[j - 1][1]))
+    length = cum[-1]
+    # Ground speed vh0*u^2 over u = 0..1 covers the curve in duration/3 * vh0
+    duration = 3.0 * length / vh0
+    # Height: z0 * f(u), f(0) = f'(0) = f''(0) = 0, f(1) = 1, f'(1) set by the breakup's descent rate
+    m1 = max(-1.5, min(1.5, vz0 * duration / z0))
+
+    pts: list[list[float]] = []
+    j = 0
+    for i in range(n_pts):
+        u = i / (n_pts - 1)
+        target = length * u**3
+        while j < m - 1 and cum[j + 1] < target:
+            j += 1
+        seg = cum[j + 1] - cum[j]
+        w = min(1.0, max(0.0, (target - cum[j]) / seg)) if seg > 0 else 0.0
+        x = curve[j][0] + (curve[j + 1][0] - curve[j][0]) * w
+        y = curve[j][1] + (curve[j + 1][1] - curve[j][1]) * w
+        f = (m1 - 3.0) * u**4 + (4.0 - m1) * u**3
+        fp = 4.0 * (m1 - 3.0) * u**3 + 3.0 * (4.0 - m1) * u * u
+        vh = vh0 * u * u
+        vz = z0 * fp / duration
+        pts.append(
+            [
+                round(s.breakup_lon + x / km_per_deg_lon, 4),
+                round(s.breakup_lat + y / km_per_deg_lat, 4),
+                round(max(0.0, z0 * f) * 1000.0, 1),
+                round(-duration * (1.0 - u), 2),
+                round(math.hypot(vh, vz) * 1000.0, 1),
+            ]
+        )
+    pts[-1][0] = round(s.breakup_lon, 4)
+    pts[-1][1] = round(s.breakup_lat, 4)
+    return AscentPath(
+        launch_site=site.name if site is not None else None,
+        duration_s=round(duration, 2),
+        points=pts,
+    )
+
+
 def build_rocket_trajectory(
     scenario: ScenarioDefinition,
     breakup_alt_km: float,
 ) -> list[list[float]]:
-    """Generate 24 pre-breakup 3D trajectory points [lon, lat, alt_m] terminating at breakup."""
+    """The path to the breakup as [lon, lat, alt_m], ending at the breakup: the climb for a
+    launch anomaly, the last 290 km of the descent for a reentry."""
+    ascent = build_ascent(scenario, breakup_alt_km)
+    if ascent is not None:
+        return [p[:3] for p in ascent.points]
+
     s = scenario.summary
     cos_lat = math.cos(math.radians(s.breakup_lat))
     km_per_deg_lat = (math.pi / 180.0) * 6371.0
     km_per_deg_lon = km_per_deg_lat * cos_lat
-
     heading_rad = math.radians(s.heading_deg)
-    # Unit vector along travel heading (East, North)
     ux = math.sin(heading_rad)
     uy = math.cos(heading_rad)
-
-    is_ascent = s.event_type == "launch_anomaly"
-    span_km = 240.0 if is_ascent else 290.0
+    span_km = 290.0
     pts: list[list[float]] = []
     n_pts = 24
     for i in range(n_pts):
         frac = i / (n_pts - 1)  # 0 (earliest) -> 1 (breakup)
         dist_back_km = (1.0 - frac) * span_km
-        px_km = -ux * dist_back_km
-        py_km = -uy * dist_back_km
-        if is_ascent:
-            # Smooth suborbital ascent curve from ~10 km up to breakup_alt_km
-            alt_km = 10.0 + (breakup_alt_km - 10.0) * (frac ** 0.72)
-        else:
-            # Shallow atmospheric reentry descent from ~102 km down to breakup_alt_km
-            alt_km = 102.0 + (breakup_alt_km - 102.0) * (frac ** 0.85)
-        lon = s.breakup_lon + px_km / km_per_deg_lon
-        lat = s.breakup_lat + py_km / km_per_deg_lat
+        # Shallow atmospheric reentry descent from ~102 km down to breakup_alt_km
+        alt_km = 102.0 + (breakup_alt_km - 102.0) * (frac ** 0.85)
+        lon = s.breakup_lon - ux * dist_back_km / km_per_deg_lon
+        lat = s.breakup_lat - uy * dist_back_km / km_per_deg_lat
         pts.append([round(lon, 4), round(lat, 4), round(alt_km * 1000.0, 1)])
     return pts
 

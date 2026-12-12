@@ -166,6 +166,17 @@ export interface ScenarioSummary {
   initial_vz_ms: number;
   map_view: MapViewConfig;
   event_type: "launch_anomaly" | "reentry";
+  /** Launch anomalies: the pad the vehicle climbed from, if the scenario has one */
+  launch_site?: { name: string; lat: number; lon: number } | null;
+}
+
+/** The climb from liftoff to the breakup (launch anomalies). Illustrative, not flown. */
+export interface AscentPath {
+  /** Null: the scenario has no pad, the climb starts up-track */
+  launch_site: string | null;
+  duration_s: number;
+  /** [lon, lat, alt_m, t_s, speed_ms]; t_s runs from -duration_s (liftoff) to 0 (breakup) */
+  points: [number, number, number, number, number][];
 }
 
 export interface ReentryWindow {
@@ -253,6 +264,7 @@ export interface SimulationResponse {
   engine_metrics: EngineMetrics;
   wind_profile: WindLayer[];
   reentry_window: ReentryWindow | null;
+  ascent?: AscentPath | null;
 }
 
 export interface PlanSafety {

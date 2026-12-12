@@ -169,6 +169,12 @@ class MapViewConfig(BaseModel):
     bearing: float
 
 
+class LaunchSite(BaseModel):
+    name: str
+    lat: float
+    lon: float
+
+
 class ScenarioSummary(BaseModel):
     scenario_id: Literal[
         "caribbean_breakup", "iberian_reentry", "cape_canaveral_abort", "custom_global", "tracked_reentry"
@@ -186,6 +192,8 @@ class ScenarioSummary(BaseModel):
     # launch_anomaly: breakup at a known time and place (telemetry sees it happen).
     # reentry: an object decaying from orbit, whose reentry time is only known to a window.
     event_type: Literal["launch_anomaly", "reentry"] = "launch_anomaly"
+    # Launch anomalies: the pad the vehicle climbed from, if the scenario has one
+    launch_site: LaunchSite | None = None
 
 
 class ReentryWindow(BaseModel):
@@ -211,6 +219,17 @@ class ReentryWindow(BaseModel):
     replan_min: float | None = None
 
 
+class AscentPath(BaseModel):
+    """The climb from liftoff to the breakup, for launch anomalies. Illustrative: a smooth
+    gravity-turn shape that ends at the breakup with the vehicle's speed, heading and
+    descent rate there, not a flown trajectory."""
+
+    launch_site: str | None = None  # None: no pad in the scenario, the climb starts up-track
+    duration_s: float
+    # [lon, lat, alt_m, t_s, speed_ms]; t_s runs from -duration_s (liftoff) to 0 (breakup)
+    points: list[list[float]]
+
+
 class SimulationResponse(BaseModel):
     scenario: ScenarioSummary
     static_closure_polygon: list[list[float]]
@@ -224,6 +243,7 @@ class SimulationResponse(BaseModel):
     engine_metrics: EngineMetrics
     wind_profile: list[WindLayer]
     reentry_window: ReentryWindow | None = None
+    ascent: AscentPath | None = None
 
 
 class PlanSafety(BaseModel):

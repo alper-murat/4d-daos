@@ -865,11 +865,6 @@ textarea {
 }
 
 .reopen-toast {
-  position: absolute;
-  top: 54px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 28;
   padding: 5px 12px;
   border-radius: 5px;
   background: rgba(10, 10, 12, 0.92);
@@ -1236,13 +1231,27 @@ input[type="range"]::-moz-range-thumb {
   padding: 10px 14px;
 }
 
-.demo-tour-banner {
+.top-center-stack {
   position: absolute;
   top: 54px;
   left: 50%;
   transform: translateX(-50%);
+  z-index: 28;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.top-center-stack > * {
+  position: static;
+  transform: none;
+}
+
+.demo-tour-banner {
   width: min(470px, 90vw);
-  z-index: 26;
+  pointer-events: auto;
   padding: 11px 14px;
   border-color: var(--border-strong);
   display: flex;

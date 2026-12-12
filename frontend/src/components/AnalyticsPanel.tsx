@@ -19,6 +19,8 @@ interface AnalyticsPanelProps {
   onOpenValidation: () => void;
   adjustedSavings?: { pct: number; usd: number; delayMin: number };
   safety: SafetyState;
+  /** Open the independent-check table regardless of the user's toggle (the guided tour). */
+  forceShowCheck?: boolean;
   onOpenNotam: () => void;
   onCollapse: () => void;
 }
@@ -342,6 +344,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
   onToggleFollowFlight,
   adjustedSavings,
   safety,
+  forceShowCheck = false,
   onOpenNotam,
   onCollapse,
 }) => {
@@ -423,7 +426,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
             </li>
           </ul>
         )}
-        {showCheck && safety.check && <SafetyCheckTable check={safety.check} riskLabel={`Pc ${pow10(riskExp)}`} />}
+        {(showCheck || forceShowCheck) && safety.check && <SafetyCheckTable check={safety.check} riskLabel={`Pc ${pow10(riskExp)}`} />}
       </section>
 
       {selectedFlight && (

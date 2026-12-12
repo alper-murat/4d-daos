@@ -15,6 +15,7 @@ import {
   runSimulation,
 } from "./api";
 import { AnalyticsPanel, type SafetyState } from "./components/AnalyticsPanel";
+import { closedShareAt } from "./closure";
 import { CameraDock } from "./components/CameraDock";
 import { ControlPanel } from "./components/ControlPanel";
 import { HotkeysModal } from "./components/HotkeysModal";
@@ -84,20 +85,84 @@ const DEFAULT_BREAKUP_ALT_KM: Record<string, number> = {
   iberian_reentry: 78.0,
 };
 
-const DEMO_STEPS = [
+// Guided tour: the reentry story first (static closure, forecast plan, re-plan on the breakup
+// seen, reopening, independent check), then a launch accident on the ML surrogate. Bodies read
+// their numbers from the plan on screen, so they stay right when the model changes.
+interface TourContext {
+  sim: SimulationResponse | null;
+  safety: SafetyState;
+}
+const fmtKm2 = (km2: number) => `${Math.round(km2).toLocaleString()} km²`;
+const TOUR: { title: string; body: (c: TourContext) => string }[] = [
   {
-    title: "1 of 3 · Today: one static closure",
-    body: "A conventional NOTAM closes every level from the surface to FL450 for the whole hour, so every flight through the box is blocked.",
+    title: "Today: one static closure",
+    body: ({ sim }) =>
+      `An uncontrolled reentry over Iberia. A conventional NOTAM closes the whole possible debris footprint${
+        sim ? `, ${fmtKm2(sim.economics.static_area_km2)},` : ""
+      } from the surface to FL450 for the whole hour${
+        sim ? `: ${sim.economics.static_blocked_flights} flights are blocked` : ""
+      }.`,
   },
   {
-    title: "2 of 3 · Close only where the debris is",
-    body: "By T+36 min the debris has fallen below the cruise levels, so FL360–FL450 reopen while the lower bands stay closed.",
+    title: "Forecast: close only where debris can be",
+    body: ({ sim }) => {
+      const w = sim?.reentry_window;
+      return `Predicted 15 min ahead, the breakup time is known to ±${w ? w.half_width_min : 3} min, so the debris can be anywhere along ±${
+        w ? Math.round(w.along_track_km).toLocaleString() : "1,300"
+      } km of track. The 4D plan cuts the footprint into 150 km stretches and closes each, band by band, only while debris may be crossing it.`;
+    },
   },
   {
-    title: "3 of 3 · Worse conditions, wider margins",
-    body: "Stronger winds (1.8×), more uncertainty (1.9×) and a stricter 10⁻⁸ target: the surrogate re-runs in about 40 ms and the safety margins grow.",
+    title: "Breakup seen: re-plan",
+    body: ({ sim }) => {
+      const w = sim?.reentry_window;
+      if (!sim || !w || w.replan_min === null) return "Once sensors see the breakup, the closures are re-issued from it.";
+      return `Space-based infrared sees the breakup at T+${w.observed_breakup_min}. From T+${w.replan_min} the closures are re-issued from the breakup actually seen and shrink to where the debris is: ${Math.round(
+        closedShareAt(sim, 6) * 100
+      )}% of the static closure at T+6.`;
+    },
+  },
+  {
+    title: "Debris falls, airspace reopens",
+    body: ({ sim }) =>
+      `The debris falls through the cruise levels in minutes, so the upper bands reopen first (side profile below).${
+        sim
+          ? ` ${sim.economics.flights_kept_operational} of the ${sim.economics.static_blocked_flights} blocked flights keep flying: rerouted, climbed or briefly held.`
+          : ""
+      }`,
+  },
+  {
+    title: "Checked on an independent run",
+    body: ({ sim, safety }) => {
+      const open = sim ? `${sim.economics.volume_hours_saved_pct}% of the static closure's airspace stays open. ` : "";
+      const c = safety.check;
+      if (!c) return `${open}Replaying the plan on a new Monte Carlo run…`;
+      const dyn = c.plans.find((p) => p.plan === "dynamic");
+      return `${open}Replayed on a new Monte Carlo run with ${c.check_fragments.toLocaleString()} fragments it never saw: ${
+        c.passed
+          ? `0 flights over the risk target, none within 5 NM of debris${dyn?.closest_km != null ? `, nearest debris ${Math.round(dyn.closest_km)} km` : ""}`
+          : `${dyn?.flights_over_target ?? 0} flights over the target`
+      }.`;
+    },
+  },
+  {
+    title: "Launch accidents too, in milliseconds",
+    body: ({ sim }) =>
+      `A launch breakup over the Caribbean in worse conditions: winds 1.8×, uncertainty 1.9×, a 10⁻⁸ target. The ML surrogate re-plans in ${
+        sim?.engine_metrics.engine_used === "surrogate" ? `${Math.round(sim.engine_metrics.compute_time_ms)} ms` : "milliseconds"
+      }; the compare view shows the static box against the 4D volumes.`,
   },
 ];
+
+const TOUR_REENTRY: Partial<SimulationRequest> = {
+  scenario_id: "iberian_reentry",
+  custom_breakup_lat: undefined,
+  custom_breakup_lon: undefined,
+  engine: "monte_carlo",
+  breakup_alt_km: 78.0,
+  reentry_lead_min: 15,
+  replan_on_breakup: true,
+};
 
 export const App: React.FC = () => {
   const [request, setRequest] = useState<SimulationRequest>(DEFAULT_REQUEST);
@@ -117,6 +182,8 @@ export const App: React.FC = () => {
   const [demoStep, setDemoStep] = useState<number | null>(null);
   // Spotlight: hide traffic and labels, frame the static footprint, so the closures read
   const [spotlight, setSpotlight] = useState<boolean>(false);
+  // The tour's last reentry step opens the independent-check table
+  const [tourShowsCheck, setTourShowsCheck] = useState<boolean>(false);
 
   // Worldwide live ADS-B planes & click-anywhere breakup pin
   const [globalPlanes, setGlobalPlanes] = useState<GlobalPlaneTuple[]>([]);
@@ -474,60 +541,73 @@ export const App: React.FC = () => {
   const applyDemoStep = useCallback((stepIdx: number | null) => {
     setDemoStep(stepIdx);
     setDropPinMode(false);
+    // Only touch the request when it changes, so stepping doesn't re-run the same plan
+    const ensure = (patch: Partial<SimulationRequest>) =>
+      setRequest((prev) =>
+        (Object.keys(patch) as (keyof SimulationRequest)[]).every((k) => prev[k] === patch[k])
+          ? prev
+          : { ...prev, ...patch }
+      );
+    const at = (t: number, playing: boolean) => {
+      setCurrentTimeMin(t);
+      setIsPlaying(playing);
+    };
     if (stepIdx === null) {
       setShowVerticalRadar(false);
+      setSpotlight(false);
+      setTourShowsCheck(false);
       setViewMode("daos");
       setRequest((prev) => ({
         ...DEFAULT_REQUEST,
-        scenario_id:
-          prev.scenario_id === "custom_global" ? "caribbean_breakup" : prev.scenario_id,
+        scenario_id: prev.scenario_id === "custom_global" ? "caribbean_breakup" : prev.scenario_id,
         breakup_alt_km: DEFAULT_BREAKUP_ALT_KM[prev.scenario_id] ?? 68.0,
       }));
       setIsPlaying(true);
       return;
     }
+    setTourShowsCheck(stepIdx === 4);
+    if (stepIdx <= 4) {
+      if (stepIdx === 0) setRequest({ ...DEFAULT_REQUEST, ...TOUR_REENTRY });
+      else ensure(TOUR_REENTRY);
+    }
     if (stepIdx === 0) {
       setViewMode("static");
+      setSpotlight(true);
       setShowVerticalRadar(false);
-      setIsPlaying(false);
-      setCurrentTimeMin(10.0);
-      setRequest((prev) => ({
-        ...prev,
-        scenario_id:
-          prev.scenario_id === "custom_global" ? "caribbean_breakup" : prev.scenario_id,
-        custom_breakup_lat: undefined,
-        custom_breakup_lon: undefined,
-        engine: "surrogate",
-        wind_speed_multiplier: 1.0,
-        wind_dir_offset_deg: 0.0,
-        uncertainty_scale: 1.0,
-        risk_threshold_pc: 1e-7,
-        sensors: ALL_SENSORS_LOCKED,
-      }));
+      at(10, false);
     } else if (stepIdx === 1) {
       setViewMode("daos");
-      setShowVerticalRadar(true);
-      setIsPlaying(false);
-      setCurrentTimeMin(36.0);
-      setRequest((prev) => ({
-        ...prev,
-        engine: "surrogate",
-        wind_speed_multiplier: 1.0,
-        uncertainty_scale: 1.0,
-        risk_threshold_pc: 1e-7,
-      }));
+      setSpotlight(true);
+      setShowVerticalRadar(false);
+      at(2, false);
     } else if (stepIdx === 2) {
-      setViewMode("compare");
+      setViewMode("daos");
+      setSpotlight(true);
+      setShowVerticalRadar(false);
+      at(6, false);
+    } else if (stepIdx === 3) {
+      setViewMode("daos");
+      setSpotlight(false);
       setShowVerticalRadar(true);
-      setIsPlaying(true);
-      setCurrentTimeMin(14.0);
-      setRequest((prev) => ({
-        ...prev,
+      at(14, true);
+    } else if (stepIdx === 4) {
+      setViewMode("daos");
+      setSpotlight(false);
+      setShowVerticalRadar(false);
+      at(24, true);
+    } else if (stepIdx === 5) {
+      setViewMode("compare");
+      setSpotlight(false);
+      setShowVerticalRadar(true);
+      setRequest({
+        ...DEFAULT_REQUEST,
+        scenario_id: "caribbean_breakup",
         engine: "surrogate",
         wind_speed_multiplier: 1.8,
         uncertainty_scale: 1.9,
         risk_threshold_pc: 1e-8,
-      }));
+      });
+      at(14, true);
     }
   }, []);
 
@@ -774,116 +854,126 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Live Band Reopened HUD Toast or ANSP Authority Release Gate */}
-      {pendingBand && !dropPinMode ? (
-        <div className="reopen-toast" style={{ pointerEvents: "auto", gap: 10 }}>
-          <span className="status-dot" style={{ width: 6, height: 6, background: "#eab308" }} />
-          <span className="mono">
-            {pendingBand.band_label} is below the risk target</span>
-          <span style={{ color: "var(--text-muted)" }}>Reopen?
-          </span>
-          <button
-            className="speed-pill active"
-            style={{ color: "#86efac", borderColor: "rgba(34,197,94,0.4)" }}
-            onClick={() => handleApproveBand(pendingBand.band_id)}
+      {/* Top-centre stack: the tour or pin prompt, then any toast below it */}
+      <div className="top-center-stack">
+        {/* Drop Breakup Pin Floating Prompt */}
+        {dropPinMode && (
+          <div
+            className="demo-tour-banner glass-panel"
+            style={{
+              borderColor: "rgba(244, 63, 94, 0.55)",
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+            }}
           >
-            Approve
-          </button>
-          <button
-            className="speed-pill"
-            onClick={() => handleHoldBand(pendingBand.band_id)}
-          >
-            Hold 10 min
-          </button>
-        </div>
-      ) : (
-        reopenToast &&
-        !dropPinMode && (
-          <div className="reopen-toast">
-            <span className="status-dot" style={{ width: 6, height: 6, background: "#22c55e" }} />
-            <span className="mono">{reopenToast}</span>
-          </div>
-        )
-      )}
-
-      {/* Drop Breakup Pin Floating Prompt */}
-      {dropPinMode && (
-        <div
-          className="demo-tour-banner glass-panel"
-          style={{
-            borderColor: "rgba(244, 63, 94, 0.55)",
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
-        >
-          <span style={{ fontSize: 12, fontWeight: 600, color: "#fda4af" }}>
-            Click the map to place the breakup (Esc to cancel)
-          </span>
-          <button
-            className="rail-collapse-btn"
-            onClick={() => setDropPinMode(false)}
-            title="Cancel"
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
-
-      {/* Guided Demo Tour Caption Card */}
-      {demoStep !== null && !dropPinMode && (
-        <div className="demo-tour-banner glass-panel">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontWeight: 600, color: "#f4f4f5", fontSize: 12 }}>
-              {DEMO_STEPS[demoStep].title}
+            <span style={{ fontSize: 12, fontWeight: 600, color: "#fda4af" }}>
+              Click the map to place the breakup (Esc to cancel)
             </span>
             <button
               className="rail-collapse-btn"
-              onClick={() => applyDemoStep(null)}
-              title="Exit tour"
+              onClick={() => setDropPinMode(false)}
+              title="Cancel"
             >
               <X size={12} />
             </button>
           </div>
-          <div style={{ fontSize: 11.5, color: "#cbd5e1", lineHeight: 1.45 }}>
-            {DEMO_STEPS[demoStep].body}
-          </div>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <button
-              className="speed-pill"
-              disabled={demoStep === 0}
-              style={{ opacity: demoStep === 0 ? 0.4 : 1, display: "inline-flex", alignItems: "center", gap: 4 }}
-              onClick={() => applyDemoStep(Math.max(0, demoStep - 1))}
-            >
-              <ChevronLeft size={12} /> Prev
-            </button>
-            <div style={{ display: "flex", gap: 6 }}>
-              {DEMO_STEPS.map((_, idx) => (
-                <span
-                  key={idx}
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: 99,
-                    background: idx === demoStep ? "#f4f4f5" : "rgba(255,255,255,0.2)",
-                  }}
-                />
-              ))}
+        )}
+
+        {/* Guided Demo Tour Caption Card */}
+        {demoStep !== null && !dropPinMode && (
+          <div className="demo-tour-banner glass-panel">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontWeight: 600, color: "#f4f4f5", fontSize: 12 }}>
+                {demoStep + 1} of {TOUR.length} · {TOUR[demoStep].title}
+              </span>
+              <button
+                className="rail-collapse-btn"
+                onClick={() => applyDemoStep(null)}
+                title="Exit tour"
+              >
+                <X size={12} />
+              </button>
             </div>
+            <div style={{ fontSize: 11.5, color: "#cbd5e1", lineHeight: 1.45 }}>
+              {/* Until the step's own run lands, say nothing numeric rather than quote the last scenario */}
+            {(() => {
+              const fresh = !loading && sim !== null && simRequestRef.current === request;
+              return TOUR[demoStep].body({
+                sim: fresh ? sim : null,
+                safety: fresh ? safety : { ...safety, check: null },
+              });
+            })()}
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <button
+                className="speed-pill"
+                disabled={demoStep === 0}
+                style={{ opacity: demoStep === 0 ? 0.4 : 1, display: "inline-flex", alignItems: "center", gap: 4 }}
+                onClick={() => applyDemoStep(Math.max(0, demoStep - 1))}
+              >
+                <ChevronLeft size={12} /> Prev
+              </button>
+              <div style={{ display: "flex", gap: 6 }}>
+                {TOUR.map((_, idx) => (
+                  <span
+                    key={idx}
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 99,
+                      background: idx === demoStep ? "#f4f4f5" : "rgba(255,255,255,0.2)",
+                    }}
+                  />
+                ))}
+              </div>
+              <button
+                className="speed-pill active"
+                style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                onClick={() =>
+                  demoStep < TOUR.length - 1
+                    ? applyDemoStep(demoStep + 1)
+                    : applyDemoStep(null)
+                }
+              >
+                {demoStep < TOUR.length - 1 ? "Next" : "Finish"} <ChevronRight size={12} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Live Band Reopened HUD Toast or ANSP Authority Release Gate */}
+        {pendingBand && !dropPinMode ? (
+          <div className="reopen-toast" style={{ pointerEvents: "auto", gap: 10 }}>
+            <span className="status-dot" style={{ width: 6, height: 6, background: "#eab308" }} />
+            <span className="mono">
+              {pendingBand.band_label} is below the risk target</span>
+            <span style={{ color: "var(--text-muted)" }}>Reopen?
+            </span>
             <button
               className="speed-pill active"
-              style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
-              onClick={() =>
-                demoStep < DEMO_STEPS.length - 1
-                  ? applyDemoStep(demoStep + 1)
-                  : applyDemoStep(null)
-              }
+              style={{ color: "#86efac", borderColor: "rgba(34,197,94,0.4)" }}
+              onClick={() => handleApproveBand(pendingBand.band_id)}
             >
-              {demoStep < DEMO_STEPS.length - 1 ? "Next" : "Finish"} <ChevronRight size={12} />
+              Approve
+            </button>
+            <button
+              className="speed-pill"
+              onClick={() => handleHoldBand(pendingBand.band_id)}
+            >
+              Hold 10 min
             </button>
           </div>
-        </div>
-      )}
+        ) : (
+          reopenToast &&
+          !dropPinMode && (
+            <div className="reopen-toast">
+              <span className="status-dot" style={{ width: 6, height: 6, background: "#22c55e" }} />
+              <span className="mono">{reopenToast}</span>
+            </div>
+          )
+        )}
+      </div>
 
       {/* Left Control Rail (Collapsible) */}
       {leftOpen ? (
@@ -933,6 +1023,7 @@ export const App: React.FC = () => {
           onOpenValidation={handleOpenValidation}
           adjustedSavings={adjustedSavings}
           safety={safety}
+          forceShowCheck={tourShowsCheck}
           onOpenNotam={handleOpenNotam}
           onCollapse={() => setRightOpen(false)}
         />

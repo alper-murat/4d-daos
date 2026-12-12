@@ -82,6 +82,7 @@ export const HotkeysModal: React.FC<HotkeysModalProps> = ({ onClose }) => {
         >
           <div className="section-title">Suggested walkthrough</div>
           <div style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+            The <strong style={{ color: "var(--text-primary)" }}>guided tour</strong> (book icon, top right) walks the Iberia reentry from the static closure to the re-plan and the independent check. Then:<br />
             1. Switch to <strong style={{ color: "var(--text-primary)" }}>compare (3)</strong> and the{" "}
             <strong style={{ color: "var(--text-primary)" }}>side-on view (H)</strong> to show the static closure next to the band-by-band volumes.<br />
             2. Turn a <strong style={{ color: "var(--text-primary)" }}>tracking sensor</strong> off: the volumes widen. Press <kbd className="kbd-cap mono">A</kbd> to require controller approval before a band reopens.<br />

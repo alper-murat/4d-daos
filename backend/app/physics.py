@@ -32,6 +32,14 @@ LAUNCH_DV_MAX_MS = 1000.0
 # coefficient m / (Cd A))
 FRAGMENT_DRAG_COEFF = 1.0
 LAUNCH_FRAGMENT_MODEL = "sbm"  # or "classes": the four hand-set classes reentries use
+# Intact heavy parts the NASA model, fitted to fragments, does not produce: a Starship-class
+# upper stage's six Raptor engines (three sea-level, three vacuum). Mass and size are Raptor
+# 2's (Wikipedia, "SpaceX Raptor"); the vacuum engines' are not published there, so all six
+# use them. They come out of the breakup whole and, being dense, fly furthest.
+LAUNCH_ENGINES = 6
+ENGINE_MASS_KG = 1630.0
+ENGINE_LENGTH_M = 3.1
+ENGINE_DIAMETER_M = 1.3
 SIM_DURATION_S = 3600
 FRAME_INTERVAL_S = 120  # 2-minute intervals -> 31 frames (0..60 min)
 DT_S = 2.0
@@ -218,6 +226,24 @@ def lonlat_to_local_km(
     return x_km, y_km
 
 
+def launch_fragments(rng: np.random.Generator, count: int) -> tuple[np.ndarray, np.ndarray]:
+    """log10(A/m) and mass of a launch breakup's pieces: the NASA model's fragments, then
+    the intact engines (the last min(LAUNCH_ENGINES, count))."""
+    n_engines = min(LAUNCH_ENGINES, count)
+    lc = sbm.sample_lengths(
+        rng, count - n_engines, LAUNCH_LC_MIN_M, LAUNCH_LC_MAX_M, sbm.EXPLOSION_COUNT_EXP
+    )
+    chi = sbm.log10_area_to_mass(lc, "rocket_body", rng)
+    mass = sbm.area_m2(lc) / 10.0**chi
+    # A tumbling body's mean cross-section is a quarter of its surface (Cauchy): the engine
+    # as a cylinder, ~3.8 m2, so a ballistic coefficient of ~430 kg/m2
+    d, length = ENGINE_DIAMETER_M, ENGINE_LENGTH_M
+    area = (math.pi * d * length + math.pi * d * d / 2.0) / 4.0
+    chi = np.concatenate([chi, np.full(n_engines, math.log10(area / ENGINE_MASS_KG))])
+    mass = np.concatenate([mass, np.full(n_engines, ENGINE_MASS_KG)])
+    return chi, mass
+
+
 def size_class(mass_kg: np.ndarray) -> np.ndarray:
     """Heavy (1 kg and up), medium (100 g), light (10 g) and ultra-light, for drawing."""
     return (3 - np.searchsorted([0.01, 0.1, 1.0], mass_kg, side="right")).astype(np.int32)
@@ -286,14 +312,10 @@ def run_monte_carlo_dispersion(
 
     # Launch breakups: size, area-to-mass ratio and kick from the NASA breakup model
     launch_sbm = summary.event_type == "launch_anomaly" and LAUNCH_FRAGMENT_MODEL == "sbm"
+    n_engines = min(LAUNCH_ENGINES, num_fragments) if launch_sbm else 0
     if launch_sbm:
-        lc = sbm.sample_lengths(
-            rng, num_fragments, LAUNCH_LC_MIN_M, LAUNCH_LC_MAX_M, sbm.EXPLOSION_COUNT_EXP
-        )
-        chi = sbm.log10_area_to_mass(lc, "rocket_body", rng)
-        area_to_mass = 10.0**chi
-        sbm_mass = sbm.area_m2(lc) / area_to_mass
-        sbm_beta = 1.0 / (FRAGMENT_DRAG_COEFF * area_to_mass)
+        chi, sbm_mass = launch_fragments(rng, num_fragments)
+        sbm_beta = 1.0 / (FRAGMENT_DRAG_COEFF * 10.0**chi)
         sbm_kick = sbm.kick_ms(chi, "explosion", rng, LAUNCH_DV_MAX_MS)
 
     # Sample fragment classes (reentries; launch breakups keep the class only to draw by):
@@ -387,6 +409,8 @@ def run_monte_carlo_dispersion(
     # Downsampled particle indices for smooth 3D UI visualization (~210 fragments)
     vis_count = min(210, num_fragments)
     vis_idx = np.linspace(0, num_fragments - 1, vis_count, dtype=np.int32)
+    # Every engine is drawn: the few heavy pieces that fly furthest
+    vis_idx = np.union1d(vis_idx, np.arange(num_fragments - n_engines, num_fragments)).astype(np.int32)
     vis_mask = np.zeros(num_fragments, dtype=bool)
     vis_mask[vis_idx] = True
     # Drawn fragments that burn up: their heating is followed so the burn-up can be shown
@@ -427,6 +451,8 @@ def run_monte_carlo_dispersion(
         vis_airborne = (z[vis_idx] > 20.0) & survives[vis_idx] & released[vis_idx]
         idx_active = vis_idx[vis_airborne]
         speed = np.sqrt(vx[idx_active] ** 2 + vy[idx_active] ** 2 + vz[idx_active] ** 2)
+        # The fragment's index (the same in every frame) and its mass, so the client can draw
+        # each piece's own trail and tell the intact engines apart
         pts = [
             [
                 round(float(lon[i]), 4),
@@ -434,6 +460,8 @@ def run_monte_carlo_dispersion(
                 round(float(z[i]), 1),
                 int(mass_class[i]),
                 round(float(v), 0),
+                int(i),
+                round(float(mass_kg[i]), 4),
             ]
             for i, v in zip(idx_active, speed)
         ]

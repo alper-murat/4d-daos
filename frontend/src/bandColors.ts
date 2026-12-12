@@ -50,13 +50,16 @@ export function bandVolumeStyle(bandId: string): SliceVisualStyle {
   const c = bandRgb(bandId);
   const light = lighten(c, 0.45);
   const lightest = lighten(c, 0.8);
+  // Glass, not paint: faint fills, so the debris, touchdowns and traffic inside stay readable, and
+  // bright rims that carry each band's shape. The core (where the fragments are) is a shade denser
+  // than the conformal margin round it.
   return {
-    outerFill: [...c, 92],
-    innerFill: [...light, 132],
-    ceilingLine: [...light, 240],
-    floorLine: [...c, 170],
-    coreLine: [...lightest, 215],
-    pillarLine: [...light, 140],
+    outerFill: [...c, 22],
+    innerFill: [...light, 40],
+    ceilingLine: [...light, 255],
+    floorLine: [...c, 200],
+    coreLine: [...lightest, 235],
+    pillarLine: [...light, 165],
     groundRing: [...c, 145],
     groundFill: [...c, 24],
   };

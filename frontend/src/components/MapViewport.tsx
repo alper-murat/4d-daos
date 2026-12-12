@@ -60,6 +60,9 @@ import { footprintFrame } from "../utils/footprintFx";
 import { dashRing, hazardArea } from "../utils/hazardArea";
 import { windFlowFrame, type WindStreak } from "../utils/windFlow";
 import { reentryWindowFrame } from "../utils/reentryWindowFx";
+import { declutterLabels, LABEL_PRIORITY, labelCollision, overlayViewport, spreadStack } from "../utils/labelCollision";
+import { cooledColor, debrisTrails, ENGINE_MIN_KG, SIZE_RGB, touchdowns, type Touchdown, type Trail } from "../utils/debrisSizeFx";
+import { FAA_CLOSED_MIN, FAA_ZONES, recordComparison, ringAreaKm2, type FaaZone } from "../utils/flight7Record";
 import { BAND_RGB, closedShare, lonLatAt, nowPlane, spaceTimeData, staticLabelAt, type Pos as StPos, type Slab, type StFlight } from "../utils/spaceTime";
 import { conflictLines, decisionFrame, decisionTag, type ConflictSeg, type FiledGhost } from "../utils/rerouteFx";
 import { SENSOR_INFO, sensorFrame, type SensorFan, type SensorPath, type SensorSite } from "../utils/sensorFx";
@@ -1642,6 +1645,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         }),
         new TextLayer<{ position: [number, number, number]; text: string }>({
           id: "static-closure-outline-label",
+          ...labelCollision(LABEL_PRIORITY.staticOutline),
           // deck.gl's default font atlas is ASCII only
           data: [
             {
@@ -1665,6 +1669,90 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           backgroundPadding: [5, 3],
         })
       );
+    }
+
+    // 1c. Flight 7: what the FAA actually closed that evening, beside the replay's plan (utils/flight7Record.ts)
+    // Its label goes on last, over the traffic that crosses the zone
+    let faaLabel: unknown = null;
+    if (sim.scenario.scenario_id === "starship_flight7" && !isGlobeMode && !spotlight) {
+      const ribbon = FAA_ZONES[0].polygon;
+      // The label on the ribbon's north edge out east, north of Puerto Rico: clear of the replay's own labels
+      const labelAt: [number, number, number] = [
+        ribbon[1][0] + 0.6 * (ribbon[2][0] - ribbon[1][0]),
+        ribbon[1][1] + 0.6 * (ribbon[2][1] - ribbon[1][1]),
+        150,
+      ];
+      const kw = FAA_ZONES[1].polygon;
+      const kwAt: [number, number, number] = [
+        kw.slice(0, -1).reduce((a, p) => a + p[0], 0) / (kw.length - 1),
+        kw.slice(0, -1).reduce((a, p) => a + p[1], 0) / (kw.length - 1),
+        150,
+      ];
+      const rec = recordComparison(sim);
+      layers.push(
+        new PolygonLayer<FaaZone>({
+          id: "faa-zone-fill",
+          data: FAA_ZONES,
+          pickable: true,
+          stroked: false,
+          getPolygon: (d) => d.polygon.map(([lon, lat]) => [lon, lat, 90]),
+          getFillColor: [167, 139, 250, 34],
+          parameters: { depthWriteEnabled: false },
+          onHover: (info: { x: number; y: number; object?: FaaZone }) => {
+            if (info.object) {
+              setHoverInfo({
+                x: info.x,
+                y: info.y,
+                title: "What the FAA closed, 16 Jan 2025",
+                lines: [
+                  `${info.object.label}: ${Math.round(ringAreaKm2(info.object.polygon)).toLocaleString("en-US")} km²`,
+                  `Both zones: ${Math.round(rec.faaAreaKm2).toLocaleString("en-US")} km², every level, about ${FAA_CLOSED_MIN} min`,
+                  "Map data: ProPublica, 8 Jan 2026",
+                ],
+              });
+            } else {
+              setHoverInfo(null);
+            }
+          },
+        }),
+        new PathLayer<[number, number, number][]>({
+          id: "faa-zone-outline",
+          data: FAA_ZONES.map((z) => z.polygon.map(([lon, lat]) => [lon, lat, 140] as [number, number, number])),
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [196, 181, 253, 235],
+          getWidth: 2.2,
+          parameters: OVERLAY_PARAMS,
+        })
+      );
+      faaLabel = new TextLayer<{ position: [number, number, number]; text: string; small?: boolean }>({
+        id: "faa-zone-label",
+        ...labelCollision(LABEL_PRIORITY.faaZone),
+        // ASCII only (deck.gl's default font atlas)
+        data: [
+          {
+            position: labelAt,
+            text: "What the FAA closed, 16 Jan 2025",
+          },
+          { position: kwAt, text: "FAA closure south of Key West", small: true },
+        ],
+        pickable: false,
+        getPosition: (d) => d.position,
+        getText: (d) => d.text,
+        getSize: (d) => (d.small ? 10 : 11),
+        getColor: [221, 214, 254, 240],
+        getTextAnchor: "middle",
+        getAlignmentBaseline: (d) => (d.small ? "center" : "bottom"),
+        getPixelOffset: (d) => (d.small ? [0, 0] : [0, -6]),
+        fontFamily: "Inter, system-ui, sans-serif",
+        background: true,
+        getBackgroundColor: [17, 18, 21, 215],
+        getBorderColor: [167, 139, 250, 150],
+        getBorderWidth: 1,
+        backgroundPadding: [5, 3],
+        parameters: OVERLAY_PARAMS,
+      });
     }
 
     // 2. 4D-DAOS Stratified Volumetric Shells, Dual Conformal Envelopes & 8-Octant Ribs
@@ -1788,6 +1876,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             },
             getElevation: (sl) => getStratifiedBandZ(sl, verticalScale).elevZ,
             getFillColor: (sl) => tint(getSliceVisualStyle(sl).outerFill, sl),
+            parameters: { depthWriteEnabled: false },
             onHover: (info) => {
               if (info.object) {
                 const sl = info.object;
@@ -1823,6 +1912,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             },
             getElevation: (sl) => getStratifiedBandZ(sl, verticalScale).elevZ,
             getFillColor: (sl) => tint(getSliceVisualStyle(sl).innerFill, sl),
+            parameters: { depthWriteEnabled: false },
           }),
           new PathLayer<{
             path: [number, number, number][];
@@ -1855,6 +1945,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         layers.push(
           new TextLayer<(typeof reopened)[number]>({
             id: "daos-reopened-labels",
+            ...labelCollision(LABEL_PRIORITY.reopened),
             data: reopened,
             pickable: false,
             getPosition: (d) => [d.lon, d.lat, d.upperM * verticalScale],
@@ -1973,6 +2064,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           }),
           new TextLayer<FiledGhost>({
             id: "flight-filed-ghost-labels",
+            ...labelCollision(LABEL_PRIORITY.filedGhost),
             data: dec.ghosts.slice(0, 8),
             pickable: false,
             getPosition: (d) => d.position,
@@ -2164,6 +2256,13 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       layers.push(
         new TextLayer<(typeof aircraftMarkers)[number]>({
           id: "atc-flight-tags",
+          ...labelCollision<{ flight: { callsign: string; daos_status: string } }>((d) =>
+            d.flight.callsign === selectedCallsign
+              ? LABEL_PRIORITY.selectedFlight
+              : d.flight.daos_status === "HELD"
+              ? LABEL_PRIORITY.heldFlight
+              : LABEL_PRIORITY.flight
+          ),
           data: maneuverHalos.slice(0, 18),
           pickable: false,
           billboard: true,
@@ -2429,6 +2528,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         layers.push(
           new TextLayer<NearMissGhost>({
             id: "near-miss-labels",
+            ...labelCollision(LABEL_PRIORITY.nearMiss),
             // deck.gl's default font atlas is ASCII only
             data: [labelled],
             pickable: false,
@@ -2512,6 +2612,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           }),
           new TextLayer<{ position: [number, number, number]; text: string }>({
             id: "wind-flow-labels",
+            ...labelCollision(LABEL_PRIORITY.wind),
             data: wind.labels,
             pickable: false,
             getPosition: (d) => d.position,
@@ -2608,6 +2709,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         }),
         new TextLayer<{ position: [number, number, number]; text: string; small: boolean }>({
           id: "ascent-labels",
+          ...labelCollision(LABEL_PRIORITY.ascent),
           data: [
             { position: af.head, text: af.label, small: false },
             ...(ascent.launch_site ? [{ position: af.pad, text: ascent.launch_site, small: true }] : []),
@@ -2758,6 +2860,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         }),
         new TextLayer<{ position: [number, number, number]; text: string }>({
           id: "reentry-window-label",
+          ...labelCollision(LABEL_PRIORITY.reentryWindow),
           // Under the breakup marker: the window ends are often off-screen
           data: [wf.label],
           pickable: false,
@@ -2846,6 +2949,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         }),
         new TextLayer<{ position: [number, number, number]; text: string }>({
           id: "tracked-window-label",
+          ...labelCollision(LABEL_PRIORITY.trackedWindow),
           data: [
             {
               position: [nLon, nLat, z],
@@ -2945,6 +3049,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         }),
         new TextLayer<{ position: [number, number, number]; text: string; locked: boolean; left: boolean }>({
           id: "sensor-labels",
+          ...labelCollision(LABEL_PRIORITY.sensor),
           data: [...sf.sites.map((d) => ({ position: d.position, text: d.text, locked: d.locked, left: false })), ...sf.labels],
           pickable: false,
           getPosition: (d) => d.position,
@@ -3029,10 +3134,33 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           parameters: ADDITIVE_PARAMS,
         })
       );
+      // Each piece's touchdown in its size's colour: heavy ones furthest down the track, light ones short
+      // of them and blown sideways.
+      // A piece that has just landed shows larger for a moment.
+      if (sim.debris_footprint) {
+        layers.push(
+          new ScatterplotLayer<Touchdown>({
+            id: "debris-touchdowns",
+            data: onGlobe(touchdowns(sim.debris_footprint, currentTimeMin), (d) => d.position),
+            pickable: false,
+            radiusUnits: "pixels",
+            stroked: true,
+            lineWidthUnits: "pixels",
+            getLineWidth: 0.8,
+            getLineColor: [17, 18, 21, 200],
+            getPosition: (d) => d.position,
+            getRadius: (d) => [3.2, 2.6, 2.1, 1.7][d.cls] * (1 + 0.9 * Math.max(0, 1 - d.ageMin / 1.5)),
+            getFillColor: (d) => [...SIZE_RGB[d.cls], 230] as [number, number, number, number],
+            updateTriggers: { getRadius: [currentTimeMin] },
+            parameters: OVERLAY_PARAMS,
+          })
+        );
+      }
       if (!spotlight && (!globeVisible || globeVisible(footprint.center[0], footprint.center[1], 0))) {
         layers.push(
           new TextLayer<{ position: [number, number, number]; text: string }>({
             id: "debris-footprint-label",
+            ...labelCollision(LABEL_PRIORITY.footprint),
             data: [
               {
                 position: footprint.center,
@@ -3088,6 +3216,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         layers.push(
           new TextLayer<{ position: [number, number, number]; text: string }>({
             id: "surface-hazard-label",
+            ...labelCollision(LABEL_PRIORITY.hazardArea),
             data: [{ position: [hazard.bottom[0], hazard.bottom[1], 0], text }],
             pickable: false,
             getPosition: (d) => d.position,
@@ -3312,6 +3441,35 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         )
       : interpolatedMeteors;
 
+    // Each piece's own trail, in its size's colour: drag and wind sorting the cloud (utils/debrisSizeFx.ts)
+    const trails = climbing ? [] : debrisTrails(sim.debris_frames, currentTimeMin, verticalScale);
+    const visibleTrails = globeVisible
+      ? trails.filter((tr) => {
+          const h = tr.path[tr.path.length - 1];
+          return globeVisible(h[0], h[1], h[2]);
+        })
+      : trails;
+    if (visibleTrails.length > 0) {
+      layers.push(
+        new PathLayer<Trail>({
+          id: "debris-size-trails",
+          data: visibleTrails,
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d.path,
+          getColor: (d) => d.colors,
+          getWidth: (d) => (d.engine ? 2.8 : [2.2, 1.7, 1.25, 1.0][d.cls] ?? 1.0),
+          capRounded: true,
+          jointRounded: true,
+          parameters: { depthWriteEnabled: false },
+          updateTriggers: {
+            getPath: [currentTimeMin, verticalScale],
+            getColor: [currentTimeMin],
+          },
+        })
+      );
+    }
+
     if (visibleMeteors.length > 0) {
       const sparks = buildSheddingSparks(
         visibleMeteors.filter((m) => m.heat > 0.35),
@@ -3416,24 +3574,72 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             getColor: [currentTimeMin],
           },
         }),
-        // The piece itself: a white-hot point that cools to a grey chunk
+        // The piece itself: a white-hot point that cools to its size's colour (an intact engine
+        // to white, ringed)
         new ScatterplotLayer<MeteorFragment>({
           id: "meteor-debris-cores",
           data: visibleMeteors,
           pickable: false,
           radiusUnits: "pixels",
           getPosition: (m) => [m.lon, m.lat, m.altM * verticalScale],
-          getRadius: (m) => [3.0, 2.5, 2.0, 1.7][m.massClass] ?? 1.7,
-          getFillColor: (m) => withAlpha(debrisColor(Math.min(1, m.heat * 1.25)), 255),
+          getRadius: (m) => ((m.massKg ?? 0) >= ENGINE_MIN_KG ? 4.2 : [3.0, 2.5, 2.0, 1.7][m.massClass] ?? 1.7),
+          getFillColor: (m) =>
+            (m.massKg ?? 0) >= ENGINE_MIN_KG
+              ? [255, 255, 255, 255]
+              : withAlpha(cooledColor(Math.min(1, m.heat * 1.25), m.massClass), 255),
           stroked: true,
           lineWidthUnits: "pixels",
-          getLineWidth: 0.8,
-          getLineColor: (m) => [24, 22, 20, 200 * (1 - m.heat)],
+          getLineWidth: (m) => ((m.massKg ?? 0) >= ENGINE_MIN_KG ? 1.6 : 0.8),
+          getLineColor: (m) => ((m.massKg ?? 0) >= ENGINE_MIN_KG ? [194, 65, 12, 255] : [24, 22, 20, 200 * (1 - m.heat)]),
           updateTriggers: {
             getPosition: [currentTimeMin, verticalScale],
             getFillColor: [currentTimeMin],
             getLineColor: [currentTimeMin],
           },
+        })
+      );
+    }
+
+    // 9a'. The intact engines, named once, at the one furthest from the breakup
+    const engines = visibleMeteors.filter((m) => (m.massKg ?? 0) >= ENGINE_MIN_KG);
+    if (engines.length > 0 && !spotlight) {
+      const cosB = Math.cos((sim.scenario.breakup_lat * Math.PI) / 180);
+      const lead = engines.reduce((a, m) =>
+        Math.hypot((m.lon - sim.scenario.breakup_lon) * cosB, m.lat - sim.scenario.breakup_lat) >
+        Math.hypot((a.lon - sim.scenario.breakup_lon) * cosB, a.lat - sim.scenario.breakup_lat)
+          ? m
+          : a
+      );
+      const kg = Math.round(lead.massKg ?? 0).toLocaleString("en-US");
+      layers.push(
+        new TextLayer<{ position: [number, number, number]; text: string }>({
+          id: "debris-engine-label",
+          ...labelCollision(LABEL_PRIORITY.engines),
+          // ASCII only (deck.gl's default font atlas)
+          data: [
+            {
+              position: [lead.lon, lead.lat, lead.altM * verticalScale],
+              text: engines.length > 1 ? `${engines.length} INTACT ENGINES, ${kg} KG EACH` : `INTACT ENGINE, ${kg} KG`,
+            },
+          ],
+          pickable: false,
+          getPosition: (d) => d.position,
+          getText: (d) => d.text,
+          getSize: 10,
+          getColor: [255, 247, 237, 240],
+          // Below the engines: the closure stack's band labels sit to their right
+          getTextAnchor: "middle",
+          getAlignmentBaseline: "top",
+          getPixelOffset: [0, 9],
+          fontFamily: "JetBrains Mono, monospace",
+          fontWeight: 600,
+          background: true,
+          getBackgroundColor: [17, 18, 21, 200],
+          getBorderColor: [194, 65, 12, 200],
+          getBorderWidth: 1,
+          backgroundPadding: [4, 2],
+          parameters: OVERLAY_PARAMS,
+          updateTriggers: { getPosition: [currentTimeMin, verticalScale] },
         })
       );
     }
@@ -3632,14 +3838,6 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         const ladderLat = latCount > 0 ? latSum / latCount : sim.scenario.breakup_lat;
         let minMidZ = Infinity;
         let maxMidZ = -Infinity;
-        // The labels sit at their bands' heights, which crowd together on screen when the
-        // camera looks down. Push each one down until it is at least a line below the one above.
-        const metresPerPx =
-          (78271.517 * Math.cos((ladderLat * Math.PI) / 180)) / Math.pow(2, mapZoom);
-        const pxPerMetreUp = Math.sin((cameraPitch * Math.PI) / 180) / metresPerPx;
-        const LADDER_LINE_PX = 19;
-        let topZ: number | null = null;
-        let prevY = -Infinity;
 
         for (const sl of activeForLabels) {
           let edgeLon = -Infinity;
@@ -3661,19 +3859,23 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
           const style = getSliceVisualStyle(sl);
           const reopenMin = reopenByBand.get(sl.band_id) ?? 60;
-          if (topZ === null) topZ = midZ;
-          const naturalY = (topZ - midZ) * pxPerMetreUp;
-          const y = Math.max(naturalY, prevY + LADDER_LINE_PX);
-          prevY = y;
           skyLabels.push({
             position: [ladderLon, ladderLat, midZ],
             text: `${sl.band_label} · T+${reopenMin}m`,
             borderColor: [style.ceilingLine[0], style.ceilingLine[1], style.ceilingLine[2], 125],
             textColor: [228, 228, 231, 245],
-            pixelOffset: [8, y - naturalY],
+            pixelOffset: [8, 0],
             anchor: "start",
           });
         }
+
+        // Zoomed out, the bands' heights crowd together on screen: spread the ladder's labels
+        // to a label's height apart, round their middle, so all of them stay readable
+        spreadStack(
+          skyLabels.slice(skyLabels.length - activeForLabels.length),
+          overlayViewport(overlayRef.current),
+          15
+        );
 
         if (activeForLabels.length >= 2 && Number.isFinite(minMidZ) && Number.isFinite(maxMidZ)) {
           ladderLeaders.push([
@@ -3712,6 +3914,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         anchor: "start" | "middle";
       }>({
         id: "sky-callout-labels",
+        ...labelCollision<{ text: string }>((d) => (d.text.startsWith("BREAKUP") ? LABEL_PRIORITY.breakup : LABEL_PRIORITY.bandLadder), 0),
         data: visibleSkyLabels,
         pickable: false,
         billboard: true,
@@ -4153,6 +4356,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           }),
           new TextLayer<{ position: [number, number, number]; text: string }>({
             id: "breakup-point-label",
+            ...labelCollision(LABEL_PRIORITY.breakup),
             data: [{ position: [bLon, bLat, bZ], text: "Breakup in orbit" }],
             pickable: false,
             getPosition: (d) => d.position,
@@ -4298,13 +4502,17 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       }
     }
 
+    if (faaLabel) layers.push(faaLabel);
     // While the rocket climbs to the breakup nothing has happened yet: hide the plan (closures,
-    // reroutes and their labels, near-misses, footprints) until T+0
+    // reroutes and their labels, near-misses, footprints) until T+0. Overlapping labels then give
+    // way to the more important one (utils/labelCollision.ts), projected with the overlay's own
+    // viewport (it follows the terrain), from its last frame
     const shown = spaceMode
       ? layers.filter((l) => isSpaceLayerId((l as { id: string }).id))
-      : climbing
-        ? layers.filter((l) => !isPlanLayerId((l as { id: string }).id))
-        : layers;
+      : declutterLabels(
+          climbing ? layers.filter((l) => !isPlanLayerId((l as { id: string }).id)) : layers,
+          overlayViewport(overlayRef.current)
+        );
     overlayRef.current.setProps({ layers: shown as never[] });
   }, [
     sim,

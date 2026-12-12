@@ -83,7 +83,8 @@ class BandReopenInfo(BaseModel):
 
 class DebrisParticleFrame(BaseModel):
     time_min: int
-    # Each point: [lon, lat, alt_m, mass_class_int, speed_ms]
+    # Each point: [lon, lat, alt_m, mass_class_int, speed_ms, fragment_index, mass_kg]; the
+    # index is the same fragment in every frame
     points: list[list[float]]
 
 

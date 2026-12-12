@@ -793,19 +793,30 @@ def test_fragment_events_burn_up_in_the_air_and_impact_at_the_surface() -> None:
     for e in impacts:
         assert e.alt_m == 0.0 and 0.0 < e.time_min <= 60.0 and not e.path
         assert e.mass_class != 3  # ultra-light pieces never survive a reentry here
-    # Particle points carry speed: orbital at the breakup
-    assert all(len(p) == 5 and p[4] > 6000.0 for p in phys.particle_frames[0].points)
+    # Particle points carry speed (orbital at the breakup), then the fragment's index and mass
+    assert all(len(p) == 7 and p[4] > 6000.0 for p in phys.particle_frames[0].points)
 
     # A launch breakup has no burn-ups; its drawn pieces land slowly, at terminal speed
     launch = SCENARIOS["caribbean_breakup"]
     phys = run_monte_carlo_dispersion(launch, launch.cached_wind, breakup_alt_km=68.0)
     assert phys.fragment_events and all(e.kind == "impact" for e in phys.fragment_events)
     assert max(e.speed_ms for e in phys.fragment_events) < 400.0
+    # A drawn fragment keeps its index and mass from frame to frame, and the six intact
+    # engines are among those drawn
+    mass_of: dict[int, float] = {}
+    for f in phys.particle_frames:
+        ids = [int(p[5]) for p in f.points]
+        assert len(ids) == len(set(ids))
+        for p in f.points:
+            assert mass_of.setdefault(int(p[5]), p[6]) == p[6]
+    assert sum(1 for m in mass_of.values() if m >= 1000.0) == 6
 
     # The ML engine's preview reports its impacts too
     body = client.post("/api/simulate", json={"scenario_id": "caribbean_breakup", "engine": "surrogate"}).json()
     assert body["fragment_events"] and all(e["kind"] == "impact" for e in body["fragment_events"])
-    assert all(len(p) == 5 for p in body["debris_frames"][0]["points"])
+    assert all(len(p) == 7 for p in body["debris_frames"][0]["points"])
+    # Its drawn pieces include the six intact engines too
+    assert len({p[5] for p in body["debris_frames"][0]["points"] if p[6] >= 1000.0}) == 6
 
 
 def test_reentry_notam_states_the_window() -> None:
@@ -1127,3 +1138,29 @@ def test_volume_hours_cover_the_same_hour_as_the_static_closure() -> None:
         props = feat["properties"]
         if "valid_from_min" in props:
             assert props["valid_to_min"] > props["valid_from_min"]
+
+
+def test_launch_breakups_release_the_six_engines_whole_and_they_fly_furthest() -> None:
+    """The NASA model's fragments plus a Starship-class upper stage's six Raptor engines,
+    whole: dense (~430 kg/m2), so they come down first and furthest along the track."""
+    import math
+
+    from app.physics import ENGINE_MASS_KG, LAUNCH_ENGINES
+
+    scen = SCENARIOS["caribbean_breakup"]
+    phys = run_monte_carlo_dispersion(scen, scen.cached_wind, breakup_alt_km=68.0)
+    first, last = phys.frames[0], phys.frames[-1]
+    n = first.mass_kg.size
+    engines = np.arange(n - LAUNCH_ENGINES, n)
+    assert np.all(first.mass_kg[engines] == ENGINE_MASS_KG)
+    assert np.all(first.mass_kg[: n - LAUNCH_ENGINES] < ENGINE_MASS_KG)
+    # All six are down within a few minutes
+    down_by = next(f for f in phys.frames if np.all(f.alt_m[engines] <= 0.0))
+    assert down_by.time_min <= 6
+    # ...further along the track than 99% of the fragments that land within the hour
+    hdg = math.radians(scen.summary.heading_deg)
+    along = last.x_km * math.sin(hdg) + last.y_km * math.cos(hdg)
+    landed = last.alt_m <= 0.0
+    landed[engines] = False
+    eng_along = down_by.x_km[engines] * math.sin(hdg) + down_by.y_km[engines] * math.cos(hdg)
+    assert eng_along.min() > np.percentile(along[landed], 99)

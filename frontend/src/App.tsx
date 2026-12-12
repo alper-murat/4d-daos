@@ -41,6 +41,8 @@ import { ascentRealSec } from "./utils/ascentFx";
 import { hazardArea } from "./utils/hazardArea";
 import { windAt } from "./utils/windFlow";
 import { busiestBand, closedShare, spaceTimeCamera, spaceTimeData } from "./utils/spaceTime";
+import { FAA_CLOSED_MIN, RECORD_SOURCE, recordCamera, recordComparison } from "./utils/flight7Record";
+import { SIZE_HEX, sizeLabels } from "./utils/debrisSizeFx";
 import type {
   BreakupEventKey,
   ConjunctionsResponse,
@@ -288,6 +290,9 @@ export const App: React.FC = () => {
   const [spaceTime, setSpaceTime] = useState<boolean>(false);
   // Height is time, so one band at a time (or all of them, overlapping)
   const [spaceTimeBand, setSpaceTimeBand] = useState<string>("all");
+  // Flight 7: the card setting what the FAA closed against the replay's plan (utils/flight7Record.ts)
+  const [recordOpen, setRecordOpen] = useState<boolean>(true);
+  const [recordFramed, setRecordFramed] = useState<boolean>(false);
 
   // Live CelesTrak Space Catalog & Conjunction Alert
   const [spaceCatalog, setSpaceCatalog] = useState<SpaceObject[]>(SPACE_CATALOG);
@@ -406,6 +411,21 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (isGlobeMode) setSpaceTime(false);
   }, [isGlobeMode]);
+  // Flight 7: out to take in the whole FAA zone, and back to the breakup
+  const handleFrameRecord = useCallback(() => {
+    if (!sim) return;
+    const mv = sim.scenario.map_view;
+    const cam = recordFramed
+      ? { center: [mv.longitude, mv.latitude] as [number, number], zoom: mv.zoom, pitch: mv.pitch, bearing: mv.bearing }
+      : recordCamera({ width: window.innerWidth, height: window.innerHeight });
+    setFollowFlight(false);
+    setCameraPitch(cam.pitch);
+    setCameraBearing(cam.bearing);
+    setCameraCommand((prev) => ({ ...cam, duration: 1200, seq: (prev?.seq ?? 0) + 1 }));
+    setRecordFramed(!recordFramed);
+  }, [sim, recordFramed]);
+  const scenarioId = sim?.scenario.scenario_id;
+  useEffect(() => setRecordFramed(false), [scenarioId]);
   // A new scenario in the view: frame it once its own camera move has started
   const spaceTimeScenario = spaceTime && sim ? sim.scenario.scenario_id : null;
   useEffect(() => {
@@ -1479,6 +1499,74 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        {/* Flight 7: what the FAA closed against what the replay's plan needed */}
+        {sim?.scenario.scenario_id === "starship_flight7" &&
+          !spaceTime &&
+          !isGlobeMode &&
+          demoStep === null &&
+          !dropPinMode &&
+          (() => {
+            // Folded: the legend's "What the FAA closed" brings it back
+            if (!recordOpen) return null;
+            const rec = recordComparison(sim);
+            const max = Math.max(rec.faaKm2h, rec.staticKm2h, rec.daosKm2h);
+            const k = (v: number) => `${Math.round(v / 1000).toLocaleString("en-US")}k`;
+            const rows: [string, number, string, string][] = [
+              ["FAA, 16 Jan 2025", rec.faaKm2h, "#a78bfa", `${Math.round(rec.faaAreaKm2).toLocaleString("en-US")} km² for about ${FAA_CLOSED_MIN} min`],
+              ["Replay: static", rec.staticKm2h, "#f87171", `${Math.round(sim.economics.static_area_km2).toLocaleString("en-US")} km² for the hour`],
+              ["Replay: 4D plan", rec.daosKm2h, "#fb7185", "its volumes, band by band, as they shrink"],
+            ];
+            return (
+              <div className="demo-tour-banner glass-panel" style={{ borderColor: "rgba(167,139,250,0.45)", gap: 7 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span style={{ fontWeight: 600, color: "#f4f4f5", fontSize: 12 }}>
+                    Flight 7: what was closed vs what was needed
+                  </span>
+                  <button
+                    className="rail-collapse-btn"
+                    onClick={() => setRecordOpen(false)}
+                    title="Fold the card (What the FAA closed, in the legend, brings it back)"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+                <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                  Airspace closed: area x hours, every level up to FL450 (km²·h)
+                </span>
+                {rows.map(([label, v, color, note]) => (
+                  <div key={label} title={note} style={{ display: "grid", gridTemplateColumns: "104px 1fr 44px", alignItems: "center", gap: 8 }}>
+                    <span style={{ fontSize: 11, color: "var(--text-secondary)", whiteSpace: "nowrap" }}>{label}</span>
+                    <div style={{ height: 8, borderRadius: 4, background: "rgba(255,255,255,0.05)" }}>
+                      <div style={{ width: `${Math.max(1.5, (100 * v) / max)}%`, height: "100%", borderRadius: 4, background: color }} />
+                    </div>
+                    <span className="mono" style={{ fontSize: 11, color: "#e4e4e7", textAlign: "right" }}>{k(v)}</span>
+                  </div>
+                ))}
+                <span style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                  The FAA closed {Math.round(rec.faaKm2h / rec.daosKm2h)} times what the 4D plan needs
+                  {rec.touchdownsInside !== null &&
+                    `, and ${Math.round(100 * rec.touchdownsInside)}% of the replay's ${rec.touchdowns} debris touchdowns fall inside its zone`}
+                  . The replay knows where the breakup was (fitted to where debris was found); the FAA drew its zone from
+                  the last known position and pre-launch calculations.
+                </span>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <a
+                    href={RECORD_SOURCE.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ fontSize: 11.5, color: "var(--text-muted)" }}
+                    title="The FAA's zones are ProPublica's map data for this article"
+                  >
+                    Map data: {RECORD_SOURCE.title}
+                  </a>
+                  <button className="speed-pill active" onClick={handleFrameRecord}>
+                    {recordFramed ? "Back to the breakup" : "Show the whole FAA zone"}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
         {/* Guided Demo Tour Caption Card */}
         {demoStep !== null && !dropPinMode && (
           <div className="demo-tour-banner glass-panel">
@@ -1806,6 +1894,18 @@ export const App: React.FC = () => {
                 Tracking sensors
               </span>
             )}
+            {!spaceTime && !spotlight && sim?.scenario.scenario_id === "starship_flight7" && (
+              <span
+                className="legend-item"
+                role="button"
+                style={{ cursor: "pointer" }}
+                onClick={() => setRecordOpen((o) => !o)}
+                title={`What the FAA closed on 16 January 2025: a ribbon from the Bahamas to just east of St. Martin and a triangle south of Key West, every level, for about 86 minutes (ProPublica's map data). Click to ${recordOpen ? "fold" : "show"} the comparison.`}
+              >
+                <span className="legend-dot" style={{ background: "#a78bfa" }} />
+                What the FAA closed
+              </span>
+            )}
             {!spaceTime && sim?.debris_footprint && sim.debris_footprint.impacts.length > 0 && (
               <span
                 className="legend-item"
@@ -1816,6 +1916,24 @@ export const App: React.FC = () => {
                   style={{ background: "radial-gradient(circle, #fde68a 0%, #f97316 45%, rgba(249, 115, 22, 0) 100%)" }}
                 />
                 Debris footprint
+              </span>
+            )}
+            {!spaceTime && sim && sim.debris_frames.some((f) => f.points.length > 0) && (
+              <span
+                className="legend-item"
+                title={
+                  `Each piece by its size, heaviest to lightest: ${sizeLabels(sim.scenario.event_type).join(", ")}. ` +
+                  "Pieces glow white to red while hot and take their size's colour as they cool. Each drawn piece leaves a 10-minute trail, and every simulated piece leaves a dot where it lands. " +
+                  "Heavy pieces keep their speed and land first, furthest down the track; light ones stop short, stay up longest and drift with the wind." +
+                  (sim.scenario.event_type === "launch_anomaly" ? " White, ringed: the intact engines, which fly furthest." : "")
+                }
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                  {SIZE_HEX.map((c, i) => (
+                    <span key={c} className="legend-dot" style={{ background: c, width: 8 - i * 1.3, height: 8 - i * 1.3 }} />
+                  ))}
+                </span>
+                Debris by size
               </span>
             )}
             {!spaceTime && sim?.debris_footprint && sim.debris_footprint.impacts.length >= 20 && (

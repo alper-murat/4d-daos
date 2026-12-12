@@ -3,19 +3,19 @@
   "fragments": 2400,
   "launch_anomaly": {
     "q_by_band": [
-      69.52,
-      66.02,
-      63.24,
-      69.48
+      68.17,
+      64.68,
+      62.66,
+      62.43
     ],
     "test_coverage_pct": 95.4,
     "test_coverage_by_band_pct": [
-      94.8,
-      95.4,
-      96.0,
-      95.4
+      95.3,
+      95.8,
+      95.3,
+      95.3
     ],
-    "n_test_slices": 14389,
+    "n_test_slices": 14505,
     "pairs": 120
   }
 }

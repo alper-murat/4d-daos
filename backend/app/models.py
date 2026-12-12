@@ -43,6 +43,9 @@ class SimulationRequest(BaseModel):
     reentry_lead_min: float = Field(15.0, ge=0.0, le=30.0)
     # Re-issue a reentry plan once the breakup is seen, instead of keeping the forecast plan
     replan_on_breakup: bool = True
+    # The ANSP held these bands closed past their reopening, by this many minutes each
+    # (band_id -> minutes, the UI's "Hold 10 min"): the plan keeps their last volumes closed
+    band_hold_extra_min: dict[str, int] = Field(default_factory=dict)
     # tracked_reentry only: the watchlist object (NORAD id) whose final pass is planned
     tracked_norad_id: int | None = None
 
@@ -70,6 +73,8 @@ class HazardSlice(BaseModel):
     peak_risk_pc: float
     boundary_risk_pc: float = 0.0
     conformal_margin_km: float
+    # Kept closed by an ANSP hold past the debris (no fragments in it, Pc 0)
+    held: bool = False
 
 
 class BandReopenInfo(BaseModel):
@@ -277,6 +282,8 @@ class SimulationResponse(BaseModel):
     reentry_window: ReentryWindow | None = None
     ascent: AscentPath | None = None
     debris_footprint: DebrisFootprint | None = None
+    # The breakup altitude the plan was built for (the scenario's own when the request left it out)
+    breakup_alt_km: float | None = None
 
 
 class PlanSafety(BaseModel):

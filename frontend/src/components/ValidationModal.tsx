@@ -1,4 +1,5 @@
 import React from "react";
+import { Dialog } from "./Dialog";
 import { ShieldCheck, X } from "lucide-react";
 import type { SimulationResponse, SurrogateValidationResponse } from "../types";
 
@@ -35,12 +36,7 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
     .join(" ");
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div
-        className="modal-dialog glass-panel"
-        style={{ width: "min(680px, 95vw)" }}
-        onClick={(e) => e.stopPropagation()}
-      >
+    <Dialog label="Surrogate calibration" onClose={onClose} style={{ width: "min(680px, 95vw)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <ShieldCheck size={17} color="#a1a1aa" />
@@ -226,7 +222,6 @@ export const ValidationModal: React.FC<ValidationModalProps> = ({
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </Dialog>
   );
 };

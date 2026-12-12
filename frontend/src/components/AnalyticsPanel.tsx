@@ -19,7 +19,8 @@ interface AnalyticsPanelProps {
   followFlight: boolean;
   onToggleFollowFlight: () => void;
   onOpenValidation: () => void;
-  adjustedSavings?: { pct: number; usd: number; delayMin: number };
+  // A band waiting for the controller's release (its label): the headline is the plan's, not a guess
+  awaitingApproval?: string | null;
   safety: SafetyState;
   /** Open the independent-check table regardless of the user's toggle (the guided tour). */
   forceShowCheck?: boolean;
@@ -391,7 +392,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
   onSelectCallsign,
   followFlight,
   onToggleFollowFlight,
-  adjustedSavings,
+  awaitingApproval,
   safety,
   forceShowCheck = false,
   onOpenNotam,
@@ -421,7 +422,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
   const econ = sim?.economics;
   const threshold = sim?.engine_metrics.risk_threshold_pc ?? 1e-7;
   const riskExp = Math.round(-Math.log10(threshold));
-  const openPct = econ ? (adjustedSavings ? adjustedSavings.pct : econ.volume_hours_saved_pct) : null;
+  const openPct = econ ? econ.volume_hours_saved_pct : null;
 
   return (
     <aside className="right-rail glass-panel">
@@ -435,6 +436,11 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
       <section className="panel-section">
         <div className="headline">{openPct !== null ? `${openPct}%` : "--"}</div>
         <div className="headline-sub">of the static closure's airspace stays open</div>
+        {awaitingApproval && (
+          <div className="headline-sub" style={{ color: "#facc15" }}>
+            {awaitingApproval} awaiting release: this assumes it reopens now
+          </div>
+        )}
         <div className="meter">
           <div className="meter-fill" style={{ width: `${Math.min(100, openPct ?? 0)}%` }} />
         </div>
@@ -589,11 +595,11 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
             <dl className="kv">
               <dt>Delay avoided</dt>
               <dd className="mono">
-                {Math.round(adjustedSavings ? adjustedSavings.delayMin : econ.delay_minutes_saved).toLocaleString()} min
+                {Math.round(econ.delay_minutes_saved).toLocaleString()} min
               </dd>
               <dt>Airline savings (est.)</dt>
               <dd className="mono">
-                ${(adjustedSavings ? adjustedSavings.usd : econ.total_economic_savings_usd).toLocaleString()}
+                ${econ.total_economic_savings_usd.toLocaleString()}
               </dd>
               <dt>CO₂ avoided (est.)</dt>
               <dd className="mono">{(econ.co2_saved_kg / 1000).toFixed(1)} t</dd>

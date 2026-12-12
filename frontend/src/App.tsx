@@ -83,6 +83,8 @@ const DEFAULT_REQUEST: SimulationRequest = {
 };
 
 /** Default breakup altitude per scenario: launch breakups lower, orbital reentry ~78 km. */
+const NO_HOLDS: Record<string, number> = {};
+
 const DEFAULT_BREAKUP_ALT_KM: Record<string, number> = {
   caribbean_breakup: 68.0,
   // Flight 7's telemetry coasted to its flight termination (backend scenarios.py)
@@ -305,7 +307,6 @@ export const App: React.FC = () => {
 
   // Human-in-the-Loop ANSP Authority Release Gate
   const [authorityGateMode, setAuthorityGateMode] = useState<boolean>(false);
-  const [bandHoldExtraMin, setBandHoldExtraMin] = useState<Record<string, number>>({});
   const [approvedBands, setApprovedBands] = useState<Record<string, boolean>>({});
 
   // Follow-Flight Chase Cam, Conformal AI Validation Proof & Hotkey Guide
@@ -697,13 +698,23 @@ export const App: React.FC = () => {
     };
   }, [breakup, breakupModel, breakupHours]);
 
+  // The control the mouse last pressed, which keeps focus after the click
+  const mouseFocusedRef = useRef<Element | null>(null);
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      mouseFocusedRef.current = e.target instanceof Element ? e.target.closest("button, [role], input") : null;
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, []);
+
   // Global keyboard shortcuts (Space, 1/2/3, H, F, G, S, A, C, Escape)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Leave browser/OS shortcuts (Cmd+C, Ctrl+F, Cmd+1 …) alone
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       // Only real text entry swallows hotkeys; a focused slider or checkbox must not
-      const target = e.target as HTMLElement | null;
+      const target = e.target instanceof HTMLElement ? e.target : null;
       if (target) {
         const tag = target.tagName;
         const nonTextInputTypes = ["range", "checkbox", "radio", "button", "submit", "reset", "color"];
@@ -713,7 +724,21 @@ export const App: React.FC = () => {
           target.isContentEditable ||
           (tag === "INPUT" && !nonTextInputTypes.includes((target as HTMLInputElement).type));
         if (isTextEntry) return;
+        // Space on a button the keyboard moved to presses it, and must not also play or pause.
+        // A button clicked with the mouse keeps focus too: there Space still plays or pauses.
+        // (:focus-visible can't tell them apart: a key press makes a clicked button match it.)
+        const isButton =
+          target !== mouseFocusedRef.current &&
+          (
+          tag === "BUTTON" ||
+          target.getAttribute("role") === "button" ||
+          target.getAttribute("role") === "switch" ||
+          (tag === "INPUT" && ["button", "submit", "reset", "checkbox", "radio"].includes((target as HTMLInputElement).type)));
+        if (isButton && (e.code === "Space" || e.key === "Enter")) return;
       }
+      // An open dialog takes the keyboard: only Escape gets through, and ? to close the list of shortcuts
+      const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+      if (dialog && e.key !== "Escape" && !(e.key === "?" && dialog.getAttribute("aria-label") === "Keyboard shortcuts")) return;
 
       if (e.key === "Escape") {
         setDropPinMode(false);
@@ -1038,11 +1063,16 @@ export const App: React.FC = () => {
     setSelectedCallsign(null);
     setFollowFlight(false);
     setDropPinMode(false);
-    setBandHoldExtraMin({});
     setApprovedBands({});
     setCurrentTimeMin(6.0);
     setRequest((prev) => ({
       ...prev,
+      // A pin or a tracked object turned live wind and traffic on for itself: leaving it
+      // goes back to the built-in data (the switches still turn them on)
+      ...(prev.scenario_id === "custom_global" || prev.scenario_id === "tracked_reentry"
+        ? { use_live_wind: DEFAULT_REQUEST.use_live_wind, use_live_flights: DEFAULT_REQUEST.use_live_flights }
+        : {}),
+      band_hold_extra_min: undefined,
       scenario_id: scenarioId,
       custom_breakup_lat: undefined,
       custom_breakup_lon: undefined,
@@ -1057,12 +1087,12 @@ export const App: React.FC = () => {
     setSelectedCallsign(null);
     setFollowFlight(false);
     setDropPinMode(false);
-    setBandHoldExtraMin({});
     setApprovedBands({});
     setCurrentTimeMin(6.0);
     setIsPlaying(true);
     setRequest((prev) => ({
       ...prev,
+      band_hold_extra_min: undefined,
       scenario_id: "tracked_reentry",
       tracked_norad_id: noradId,
       custom_breakup_lat: undefined,
@@ -1084,6 +1114,7 @@ export const App: React.FC = () => {
     setRequest((prev) => ({
       ...prev,
       scenario_id: "custom_global",
+      band_hold_extra_min: undefined,
       custom_breakup_lat: Number(clampedLat.toFixed(4)),
       custom_breakup_lon: Number(lon.toFixed(4)),
       custom_heading_deg: prev.custom_heading_deg ?? 85,
@@ -1233,61 +1264,41 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const { heldBandIds, pendingBand, adjustedSavings } = useMemo(() => {
+  const bandHoldExtraMin = request.band_hold_extra_min ?? NO_HOLDS;
+
+  // A band whose debris has gone, waiting for the controller: still shown closed. A hold
+  // ("Hold 10 min") is part of the plan itself (band_hold_extra_min, built by the backend),
+  // so the headline, delays and CO2 follow it. How long an approval takes is not known, so
+  // the headline is not guessed for it: the panel says it is waiting instead.
+  const { heldBandIds, pendingBand } = useMemo(() => {
     if (!sim) {
-      return { heldBandIds: [] as string[], pendingBand: null, adjustedSavings: undefined };
+      return { heldBandIds: [] as string[], pendingBand: null };
     }
     const held: string[] = [];
     let firstPending: { band_id: string; band_label: string; reopen_min: number } | null = null;
-    let extraHoldFactor = 0;
-
     for (const band of sim.band_reopen_schedule) {
       if (band.first_active_min === null) continue;
-      const extra = bandHoldExtraMin[band.band_id] ?? 0;
-      const effectiveReopen = Math.min(60, band.reopen_min + extra);
       const isPending =
-        authorityGateMode &&
-        currentTimeMin >= effectiveReopen &&
-        !approvedBands[band.band_id];
-      const isExtraHolding = extra > 0 && currentTimeMin >= band.reopen_min && currentTimeMin < effectiveReopen;
-
-      if (isPending || isExtraHolding) {
-        held.push(band.band_id);
-      }
-      if (isPending && !firstPending) {
-        firstPending = {
-          band_id: band.band_id,
-          band_label: band.band_label,
-          reopen_min: effectiveReopen,
-        };
-      }
-      if (extra > 0 || isPending) {
-        extraHoldFactor += Math.min(0.18, (extra + (isPending ? 8 : 0)) / 100);
+        authorityGateMode && currentTimeMin >= band.reopen_min && !approvedBands[band.band_id];
+      if (!isPending) continue;
+      held.push(band.band_id);
+      if (!firstPending) {
+        firstPending = { band_id: band.band_id, band_label: band.band_label, reopen_min: band.reopen_min };
       }
     }
-
-    const scale = Math.max(0.55, 1 - extraHoldFactor);
-    const hasOverride = extraHoldFactor > 0;
-    const adj = hasOverride
-      ? {
-          pct: Number((sim.economics.volume_hours_saved_pct * scale).toFixed(1)),
-          usd: Math.round(sim.economics.total_economic_savings_usd * scale),
-          delayMin: Math.round(sim.economics.delay_minutes_saved * scale),
-        }
-      : undefined;
-
-    return { heldBandIds: held, pendingBand: firstPending, adjustedSavings: adj };
-  }, [sim, authorityGateMode, bandHoldExtraMin, approvedBands, currentTimeMin]);
+    return { heldBandIds: held, pendingBand: firstPending };
+  }, [sim, authorityGateMode, approvedBands, currentTimeMin]);
 
   const handleApproveBand = useCallback((bandId: string) => {
     setApprovedBands((prev) => ({ ...prev, [bandId]: true }));
   }, []);
 
   const handleHoldBand = useCallback((bandId: string) => {
-    setBandHoldExtraMin((prev) => ({
-      ...prev,
-      [bandId]: (prev[bandId] ?? 0) + 10,
-    }));
+    // A new plan, with the band kept closed 10 min longer
+    setRequest((prev) => {
+      const holds = prev.band_hold_extra_min ?? {};
+      return { ...prev, band_hold_extra_min: { ...holds, [bandId]: (holds[bandId] ?? 0) + 10 } };
+    });
     setApprovedBands((prev) => {
       const next = { ...prev };
       delete next[bandId];
@@ -1751,7 +1762,7 @@ export const App: React.FC = () => {
           followFlight={followFlight}
           onToggleFollowFlight={() => setFollowFlight((f) => !f)}
           onOpenValidation={handleOpenValidation}
-          adjustedSavings={adjustedSavings}
+          awaitingApproval={pendingBand?.band_label ?? null}
           safety={safety}
           forceShowCheck={tourShowsCheck}
           onOpenNotam={handleOpenNotam}

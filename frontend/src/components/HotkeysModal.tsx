@@ -1,4 +1,5 @@
 import React from "react";
+import { Dialog } from "./Dialog";
 import { Keyboard, X } from "lucide-react";
 
 interface HotkeysModalProps {
@@ -22,12 +23,7 @@ const SHORTCUTS: [string, string][] = [
 
 export const HotkeysModal: React.FC<HotkeysModalProps> = ({ onClose }) => {
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div
-        className="modal-dialog glass-panel"
-        style={{ width: "min(560px, 94vw)" }}
-        onClick={(e) => e.stopPropagation()}
-      >
+    <Dialog label="Keyboard shortcuts" onClose={onClose} style={{ width: "min(560px, 94vw)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Keyboard size={16} color="#e4e4e7" />
@@ -91,7 +87,6 @@ export const HotkeysModal: React.FC<HotkeysModalProps> = ({ onClose }) => {
             4. Press <kbd className="kbd-cap mono">G</kbd> for the globe and click <strong style={{ color: "var(--text-primary)" }}>Plan burn</strong> to open the most likely close approach in orbit and size an avoidance burn.
           </div>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 };

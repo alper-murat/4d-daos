@@ -23,6 +23,7 @@ from .airspace import (
     mc_margins,
     track_segment_closures,
     compute_band_reopen_schedule,
+    extend_band_holds,
     risk_threshold_margin_multiplier,
 )
 from .global_traffic import _synthetic_oceanic_corridor, global_traffic_cache
@@ -507,6 +508,7 @@ def _build_plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext
         }
     )
 
+    slices = extend_band_holds(slices, req.band_hold_extra_min)
     reopen_schedule = compute_band_reopen_schedule(slices)
     flights, economics = evaluate_traffic_and_economics(
         scenario=scenario,
@@ -526,6 +528,7 @@ def _build_plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext
 
     sim = SimulationResponse(
         scenario=scenario.summary,
+        breakup_alt_km=req.breakup_alt_km,
         static_closure_polygon=static_poly,
         rocket_trajectory=rocket_traj,
         ascent=build_ascent(scenario, req.breakup_alt_km),

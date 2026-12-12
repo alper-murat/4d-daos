@@ -379,6 +379,42 @@ def track_segment_closures(
     return out
 
 
+def extend_band_holds(slices: list[HazardSlice], hold_extra_min: dict[str, int]) -> list[HazardSlice]:
+    """Keep each held band's last volumes closed for its extra minutes (within the hour).
+
+    A hold is an administrative extension: the debris has left, so the copies carry no
+    fragments and Pc 0. Traffic is still routed round them (a route is unsafe once it enters
+    a volume, whatever its Pc), so the plan's headline, delays and CO2 follow the hold."""
+    if not hold_extra_min:
+        return slices
+    out = list(slices)
+    for band in FL_BANDS:
+        extra = int(hold_extra_min.get(band.band_id, 0))
+        if extra <= 0:
+            continue
+        band_slices = [s for s in slices if s.band_id == band.band_id]
+        if not band_slices:
+            continue
+        last_min = max(s.time_min for s in band_slices)
+        last = [s for s in band_slices if s.time_min == last_min]
+        reopen = min(60, last_min + 2 + extra)
+        for t in range(last_min + 2, reopen, 2):
+            out.extend(
+                s.model_copy(
+                    update={
+                        "time_min": t,
+                        "active_fragments": 0,
+                        "peak_risk_pc": 0.0,
+                        "boundary_risk_pc": 0.0,
+                        "held": True,
+                    }
+                )
+                for s in last
+            )
+    out.sort(key=lambda sl: (sl.time_min, BAND_INDEX[sl.band_id]))
+    return out
+
+
 def compute_band_reopen_schedule(slices: list[HazardSlice]) -> list[BandReopenInfo]:
     schedule: list[BandReopenInfo] = []
     for band in FL_BANDS:

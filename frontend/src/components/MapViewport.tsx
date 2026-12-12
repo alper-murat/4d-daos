@@ -1118,8 +1118,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       zoom: 7.6,
       pitch,
       bearing,
+      // Not essential: with reduced motion on, MapLibre jumps there instead of flying
       duration: 1600,
-      essential: true,
     });
   }, [nearMissFocus]); // eslint-disable-line react-hooks/exhaustive-deps
 

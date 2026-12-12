@@ -1109,6 +1109,13 @@ input[type="range"]::-moz-range-thumb {
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
   cursor: pointer;
 }
+/* The track drops the browser's focus ring: the thumb carries it, for the keyboard only */
+input[type="range"]:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.9);
+}
+input[type="range"]:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.9);
+}
 
 .btn-action {
   width: 100%;

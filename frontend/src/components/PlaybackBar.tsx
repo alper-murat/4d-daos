@@ -116,6 +116,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
           )}
           <input
             type="range"
+            aria-label="Minutes since breakup"
             min={0}
             max={60}
             step={0.2}

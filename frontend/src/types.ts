@@ -37,6 +37,8 @@ export interface SimulationRequest {
   replan_on_breakup?: boolean;
   /** tracked_reentry only: the watchlist object (NORAD id) whose final pass is planned */
   tracked_norad_id?: number;
+  // The ANSP held these bands closed past their reopening, by this many minutes each
+  band_hold_extra_min?: Record<string, number>;
 }
 
 export interface WindLayer {
@@ -63,6 +65,8 @@ export interface HazardSlice {
   /** Pc for one minute flown at the slice's polygon edge */
   boundary_risk_pc: number;
   conformal_margin_km: number;
+  // Kept closed by an ANSP hold past the debris (no fragments in it)
+  held?: boolean;
 }
 
 export interface BandReopenInfo {
@@ -285,6 +289,8 @@ export interface SimulationResponse {
   reentry_window: ReentryWindow | null;
   ascent?: AscentPath | null;
   debris_footprint?: DebrisFootprint | null;
+  // The breakup altitude the plan was built for (the scenario's own when the request left it out)
+  breakup_alt_km?: number | null;
 }
 
 export interface PlanSafety {

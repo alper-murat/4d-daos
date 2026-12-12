@@ -334,7 +334,7 @@ def test_notam_southern_hemisphere_and_selected_criterion(monkeypatch) -> None:
     )
     assert res.status_code == 200
     text = res.json()["notam_text"]
-    assert "NEAR 30.00S 150.00E." in text
+    assert "NEAR 30.00S 150.00E AT 68 KM." in text
     assert "CRITERION: < 1.00E-08" in text
 
 
@@ -1328,3 +1328,80 @@ def test_plans_and_checks_are_cached_only_when_nothing_live_goes_in(monkeypatch)
     client.post("/api/simulate", json=live)
     client.post("/api/simulate", json=live)
     assert calls["plan"] == 4
+
+
+def test_notam_text_is_icao_shaped_ascii_and_the_geojson_is_rfc7946() -> None:
+    import re
+
+    n = client.post("/api/notam", json={"scenario_id": "cape_canaveral_abort"}).json()
+    text = n["notam_text"]
+    assert text.isascii()
+    lines = text.split("\n")
+    assert re.fullmatch(r"Q\) KZMA/QRTCA/IV/BO/W/000/450/\d{4}[NS]\d{5}[EW]\d{3}", lines[0])
+    assert lines[1] == "A) KZMA KZJX"
+    assert not any(l.startswith("D)") for l in lines)
+    assert "AT 62 KM" in text  # the scenario's own altitude, also returned with the plan
+    assert "FL360-FL450" in text
+    assert "crs" not in n["aixm_geojson"]
+    sim = client.post("/api/simulate", json={"scenario_id": "cape_canaveral_abort"}).json()
+    assert sim["breakup_alt_km"] == 62.0
+    # The band labels keep their en dash everywhere else (the UI splits on it)
+    assert any("–" in b["band_label"] for b in sim["band_reopen_schedule"])
+
+
+def test_a_band_hold_is_part_of_the_plan() -> None:
+    # Flight 7's top band reopens well inside the hour; held 10 min, the plan keeps its last
+    # volumes closed (no fragments, Pc 0), routes traffic round them and the headline falls
+    body = {"scenario_id": "starship_flight7"}
+    base = client.post("/api/simulate", json=body).json()
+    reopen = {b["band_id"]: b["reopen_min"] for b in base["band_reopen_schedule"]}
+    assert reopen["FL360_450"] <= 48
+    held = client.post("/api/simulate", json={**body, "band_hold_extra_min": {"FL360_450": 10}}).json()
+    held_reopen = {b["band_id"]: b["reopen_min"] for b in held["band_reopen_schedule"]}
+    assert held_reopen["FL360_450"] == reopen["FL360_450"] + 10
+    assert {k: v for k, v in held_reopen.items() if k != "FL360_450"} == {
+        k: v for k, v in reopen.items() if k != "FL360_450"
+    }
+    extra = [s for s in held["hazard_slices"] if s["held"]]
+    assert extra and all(s["band_id"] == "FL360_450" and s["active_fragments"] == 0 for s in extra)
+    assert all(reopen["FL360_450"] <= s["time_min"] < held_reopen["FL360_450"] for s in extra)
+    assert held["economics"]["volume_hours_saved_pct"] < base["economics"]["volume_hours_saved_pct"]
+    # Holding only closes more: the independent check still passes
+    assert client.post("/api/safety-check", json={**body, "band_hold_extra_min": {"FL360_450": 10}}).json()["passed"]
+
+
+def test_only_fir_list_entries_are_read_as_firs() -> None:
+    from app.notam import _firs
+
+    assert _firs("KZMA (Miami) / TJZS (San Juan) / MUFH") == ["KZMA", "TJZS", "MUFH"]
+    # A tracked object's line has no FIRs in it, and a pin's neither
+    assert _firs("NOMINAL FINAL PASS 40.0N 10.0W") == []
+    assert _firs("GLOBAL (30.0 / -40.0)") == []
+
+
+def test_a_failed_traffic_refresh_is_not_repeated_by_the_requests_that_waited(monkeypatch) -> None:
+    import threading
+
+    import httpx
+
+    from app import global_traffic as gt
+
+    cache = gt.GlobalTrafficCache()
+    cache._planes = []
+    attempts = []
+    gate = threading.Event()
+
+    class Down:
+        def __init__(self, *a, **k) -> None:
+            attempts.append(1)
+            gate.wait(2.0)  # the others queue on the lock meanwhile
+            raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(gt.httpx, "Client", Down)
+    threads = [threading.Thread(target=cache.refresh_if_needed) for _ in range(4)]
+    for t in threads:
+        t.start()
+    gate.set()
+    for t in threads:
+        t.join()
+    assert len(attempts) == 1

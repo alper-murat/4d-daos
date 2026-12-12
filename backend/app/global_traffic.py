@@ -121,8 +121,9 @@ class GlobalTrafficCache:
         if not self._refresh_lock.acquire(blocking=not self._planes):
             return
         try:
-            # A request that waited for the lock finds the snapshot the other one just fetched
-            if force_refresh or not self._planes or (time.monotonic() - self._last_fetch_mono) >= CACHE_TTL_SEC:
+            # A request that waited for the lock finds what the other one just did: a fresh
+            # snapshot, or a failed attempt (offline) that it must not repeat at once
+            if force_refresh or (time.monotonic() - self._last_fetch_mono) >= CACHE_TTL_SEC:
                 self._refresh(now_mono)
         finally:
             self._refresh_lock.release()

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+import re
 from datetime import datetime, timedelta, timezone
 
 from shapely.affinity import translate
@@ -23,6 +25,47 @@ def _format_position(lat: float, lon: float) -> str:
         f"{abs(lat):.2f}{'S' if lat < 0 else 'N'} "
         f"{abs(lon_w):.2f}{'W' if lon_w < 0 else 'E'}"
     )
+
+
+# NOTAM text is plain ASCII: the band labels (FL360\u2013FL450) keep their en dash everywhere
+# else (the UI splits on it), so it is swapped here only
+_ASCII = str.maketrans({"\u2013": "-", "\u2014": "-", "\u2192": "->", "\u00d7": "X", "\u00b7": "-", "\u00b0": " DEG", "\u2264": "<=", "\u2265": ">="})
+# A FIR list entry: four letters followed by its name in brackets, a slash or the end of the
+# line, so the words of "NOMINAL FINAL PASS 40.0N 10.0W" (a tracked object) are not read as one
+_ICAO_LOCATION = re.compile(r"\b[A-Z]{4}\b(?=\s*(?:\(|/|$))")
+
+
+def _ascii(text: str) -> str:
+    return text.translate(_ASCII).encode("ascii", "replace").decode("ascii")
+
+
+def _firs(fir_codes: str) -> list[str]:
+    """The ICAO location indicators in a scenario's FIR line ("KZMA (Miami) / TJZS ..." ->
+    KZMA, TJZS); none for a dropped pin or a tracked object, whose FIRs are not known."""
+    return _ICAO_LOCATION.findall(fir_codes)
+
+
+def _q_line(firs: list[str], ring: list[list[float]]) -> str | None:
+    """ICAO Q) line: FIR / NOTAM code / traffic / purpose / scope / lower / upper / centre and
+    radius. QRTCA (temporary restricted area, activated) for IFR and VFR traffic (IV), for
+    briefing and operations (BO), a navigation warning (W), as in ICAO's FUA NOTAM templates.
+    The FIR is the first listed, where the event is; A) lists them all."""
+    if not firs or len(ring) < 3:
+        return None
+    fir = firs[0]
+    lons = [p[0] for p in ring]
+    lats = [p[1] for p in ring]
+    clat = (min(lats) + max(lats)) / 2.0
+    clon = (min(lons) + max(lons)) / 2.0
+    # Radius in NM round the centre that covers the whole static closure (equirectangular)
+    kx = math.cos(math.radians(clat))
+    r_nm = max(math.hypot((lo - clon) * kx, la - clat) for lo, la in ring) * 60.0
+    r_nm = min(999, int(math.ceil(r_nm)))
+    lat_d, lat_m = divmod(round(abs(clat) * 60), 60)
+    lon_w = _wrap_lon180(clon)
+    lon_d, lon_m = divmod(round(abs(lon_w) * 60), 60)
+    pos = f"{lat_d:02d}{lat_m:02d}{'S' if clat < 0 else 'N'}{lon_d:03d}{lon_m:02d}{'W' if lon_w < 0 else 'E'}{r_nm:03d}"
+    return f"Q) {fir}/QRTCA/IV/BO/W/000/450/{pos}"
 
 
 def _ring_to_lists(coords) -> list[list[float]]:
@@ -104,6 +147,8 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
         buffer_line = f"   CONFORMAL BUFFER: +/-{m.conformal_margin_km:.1f} KM ({engine}, {coverage})."
 
     position = _format_position(sim.scenario.breakup_lat, sim.scenario.breakup_lon)
+    if sim.breakup_alt_km is not None:
+        position += f" AT {sim.breakup_alt_km:.0f} KM"
     rw = sim.reentry_window
     if rw is not None and rw.half_width_min > 0.0:
         event_lines = [
@@ -122,11 +167,15 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
     else:
         event_lines = [f"E) SPACE LAUNCH BREAKUP EVENT NEAR {position}."]
 
+    firs = _firs(sim.scenario.fir_codes)
+    q_line = _q_line(firs, sim.static_closure_polygon)
+    # E) opens with what is closed; the bands' own times follow in it (D) cannot carry levels)
+    event_lines[0] = "E) DEBRIS HAZARD AREA, CLOSED BY FL BAND AND TIME (ADVISORY ONLY). " + event_lines[0][3:]
     notam_text = "\n".join(
         [
-            f"A) {sim.scenario.fir_codes}",
+            *([q_line] if q_line else []),
+            f"A) {' '.join(firs) if firs else sim.scenario.fir_codes}",
             f"B) {t_start}  C) {t_end} EST",
-            "D) DEBRIS HAZARD AREA, CLOSED BY FL BAND AND TIME (ADVISORY ONLY)",
             *event_lines,
             "   BAND RELEASE SCHEDULE (HIGHEST BANDS REOPEN FIRST):",
             *band_lines,
@@ -140,6 +189,7 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
             "F) SFC   G) FL450",
         ]
     )
+    notam_text = _ascii(notam_text)
 
     features: list[dict] = []
     if len(sim.static_closure_polygon) >= 3:
@@ -189,7 +239,7 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
         "type": "FeatureCollection",
         "name": f"4D-DAOS_{sim.scenario.scenario_id}",
         "generated_utc": now.isoformat(),
-        "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:OGC:1.3:CRS84"}},
+        # RFC 7946: GeoJSON is WGS 84 lon/lat, and has no "crs" member any more
         "features": features,
     }
 

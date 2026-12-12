@@ -564,16 +564,20 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           </div>
           <div className="band-list">
             {(sim?.band_reopen_schedule ?? []).map((band) => {
-              const extraHold = bandHoldExtraMin[band.band_id] ?? 0;
-              const effectiveReopen = Math.min(60, band.reopen_min + extraHold);
+              // The minutes the plan actually holds it (a hold stops at T+60), not those asked for
+              const extraHold =
+                (bandHoldExtraMin[band.band_id] ?? 0) > 0
+                  ? 2 * new Set((sim?.hazard_slices ?? []).filter((sl) => sl.held && sl.band_id === band.band_id).map((sl) => sl.time_min)).size
+                  : 0;
+              // The plan already includes the hold (the backend keeps the band closed for it)
+              const effectiveReopen = band.reopen_min;
               const rawActive = activeSlicesNow.has(band.band_id);
               const awaitingApproval =
                 authorityGateMode &&
                 band.first_active_min !== null &&
                 currentTimeMin >= effectiveReopen &&
                 !approvedBands[band.band_id];
-              const isHeld =
-                rawActive || (extraHold > 0 && currentTimeMin < effectiveReopen) || awaitingApproval;
+              const isHeld = rawActive || awaitingApproval;
               const state = awaitingApproval ? "ready" : isHeld ? "closed" : "open";
               return (
                 <div key={band.band_id} className="band-item">

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { Dialog } from "./Dialog";
 import { Check, Copy, Download, FileCode2, Printer, X } from "lucide-react";
 import type { Conjunction, NotamResponse, SimulationResponse } from "../types";
 import { fmtOdds } from "./ConjunctionsTab";
@@ -149,8 +150,7 @@ export const NotamModal: React.FC<NotamModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-dialog glass-panel" onClick={(e) => e.stopPropagation()}>
+    <Dialog label="Export: NOTAM, GeoJSON and summary" onClose={onClose}>
         <div
           style={{
             display: "flex",
@@ -236,7 +236,6 @@ export const NotamModal: React.FC<NotamModalProps> = ({
             </div>
           </>
         )}
-      </div>
-    </div>
+    </Dialog>
   );
 };

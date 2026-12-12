@@ -56,6 +56,7 @@ import {
 import { debrisColor, fragmentEventsFrame, type FxSegment } from "../utils/fragmentFx";
 import { ascentFrame, ascentPath } from "../utils/ascentFx";
 import { footprintFrame } from "../utils/footprintFx";
+import { dashRing, hazardArea } from "../utils/hazardArea";
 import { windFlowFrame, type WindStreak } from "../utils/windFlow";
 import { fmtMiss, fmtSimTime, nearMissKept, nearMissPlanText } from "../utils/nearMiss";
 import { morphClosures, type DisplaySlice } from "../utils/closureMorph";
@@ -2452,6 +2453,39 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     // 8a. The debris footprint: every surviving fragment's touchdown as a glow on the surface,
     // building up from red to yellow-white where pieces land close together (utils/footprintFx.ts)
     const footprint = sim.debris_footprint && !climbing ? footprintFrame(sim.debris_footprint, currentTimeMin) : null;
+    // 8b. The surface hazard area round it: where 99% of the pieces come down, for ships and
+    // anyone below, in force from the first touchdown until 99% are down (utils/hazardArea.ts).
+    // Its fill goes under the footprint's glow, its dashed outline and label over it.
+    const hazard = !climbing ? hazardArea(sim.debris_footprint) : null;
+    const hazardState = !hazard
+      ? null
+      : currentTimeMin < hazard.fromMin
+      ? "before"
+      : currentTimeMin < hazard.toMin
+      ? "active"
+      : "clear";
+    const hazardRgb: [number, number, number] = hazardState === "clear" ? [52, 211, 153] : [250, 204, 21];
+    const hazardAlpha = hazardState === "active" ? 1 : hazardState === "before" ? 0.55 : 0.4;
+    if (hazard) {
+      layers.push(
+        new PolygonLayer<{ ring: [number, number][] }>({
+          id: "surface-hazard-fill",
+          data: [{ ring: hazard.ring }],
+          pickable: false,
+          stroked: false,
+          filled: true,
+          getPolygon: (d) => d.ring,
+          getFillColor: [...hazardRgb, Math.round((hazardState === "active" ? 22 : 10) * hazardAlpha)] as [
+            number,
+            number,
+            number,
+            number
+          ],
+          updateTriggers: { getFillColor: [hazardState] },
+          parameters: OVERLAY_PARAMS,
+        })
+      );
+    }
     if (footprint && footprint.landed > 0) {
       layers.push(
         new IconLayer<FxSprite>({
@@ -2492,6 +2526,63 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             background: true,
             getBackgroundColor: [17, 18, 21, 190],
             backgroundPadding: [5, 3],
+            parameters: OVERLAY_PARAMS,
+          })
+        );
+      }
+    }
+    if (hazard) {
+      const perimeterKm = hazard.ring.reduce((sum, p, i) => {
+        const q = hazard.ring[(i + 1) % hazard.ring.length];
+        return sum + Math.hypot((q[0] - p[0]) * 111.2 * Math.cos((p[1] * Math.PI) / 180), (q[1] - p[1]) * 111.2);
+      }, 0);
+      const dash = Math.max(6, perimeterKm / 70);
+      layers.push(
+        new PathLayer<[number, number][]>({
+          id: "surface-hazard-outline",
+          data: dashRing(hazard.ring, dash, dash * 0.6),
+          pickable: false,
+          widthUnits: "pixels",
+          getPath: (d) => d,
+          getColor: [...hazardRgb, Math.round(230 * hazardAlpha)] as [number, number, number, number],
+          getWidth: hazardState === "active" ? 2 : 1.4,
+          updateTriggers: { getColor: [hazardState], getWidth: [hazardState] },
+          parameters: OVERLAY_PARAMS,
+        })
+      );
+      if (!spotlight && (!globeVisible || globeVisible(hazard.bottom[0], hazard.bottom[1], 0))) {
+        const km2 = (Math.round(hazard.areaKm2 / 100) * 100).toLocaleString("en-US");
+        const from = `T+${Math.floor(hazard.fromMin)}`;
+        const to = `T+${Math.ceil(hazard.toMin)}`;
+        // deck.gl's default font atlas is ASCII only
+        const text =
+          hazardState === "clear"
+            ? `SURFACE HAZARD AREA\nCLEAR FROM ${to}`
+            : `SURFACE HAZARD AREA\n${km2} KM2  ${from} TO ${to}`;
+        layers.push(
+          new TextLayer<{ position: [number, number, number]; text: string }>({
+            id: "surface-hazard-label",
+            data: [{ position: [hazard.bottom[0], hazard.bottom[1], 0], text }],
+            pickable: false,
+            getPosition: (d) => d.position,
+            getText: (d) => d.text,
+            getSize: 10,
+            getColor: [
+              ...(hazardState === "clear" ? [167, 243, 208] : [254, 240, 138]),
+              Math.round(255 * Math.max(0.6, hazardAlpha)),
+            ] as [number, number, number, number],
+            getTextAnchor: "middle",
+            getAlignmentBaseline: "top",
+            getPixelOffset: [0, 8],
+            lineHeight: 1.25,
+            fontFamily: "JetBrains Mono, monospace",
+            fontWeight: 600,
+            background: true,
+            getBackgroundColor: [17, 18, 21, 190],
+            getBorderColor: [...hazardRgb, 150] as [number, number, number, number],
+            getBorderWidth: 1,
+            backgroundPadding: [5, 3],
+            updateTriggers: { getColor: [hazardState] },
             parameters: OVERLAY_PARAMS,
           })
         );

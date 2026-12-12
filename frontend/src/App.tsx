@@ -1582,6 +1582,23 @@ export const App: React.FC = () => {
                 Debris footprint
               </span>
             )}
+            {sim?.debris_footprint && sim.debris_footprint.impacts.length >= 20 && (
+              <span
+                className="legend-item"
+                title={
+                  "Where 99% of the pieces that land within the hour come down, for ships and anyone below, in force from the first touchdown until 99% are down. Every piece counts: even the lightest hit at up to ~25 m/s." +
+                  (sim.engine_metrics.engine_used === "surrogate"
+                    ? " With the ML engine it comes from its 600-fragment preview, which leaves out each fragment's own wind error, so it is smaller than the Monte Carlo's: use Monte Carlo for a hazard area to issue."
+                    : "")
+                }
+              >
+                <span
+                  className="legend-line"
+                  style={{ background: "repeating-linear-gradient(90deg, #facc15 0 4px, transparent 4px 7px)" }}
+                />
+                Surface hazard area
+              </span>
+            )}
             {nearMisses && nearMisses.length > 0 && !isGlobeMode && (
               <span
                 className="legend-item"

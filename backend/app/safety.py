@@ -69,6 +69,9 @@ class PlanContext:
     plan_fragments: int
     release_window_min: float
     risk_threshold_pc: float
+    # Set when the plan was re-issued on the breakup actually seen: the check replays that
+    # breakup (this many seconds after nominal), not the forecast window
+    observed_offset_s: float | None = None
 
 
 def _band_index(alt_m: np.ndarray) -> np.ndarray:
@@ -118,6 +121,7 @@ def run_safety_check(ctx: PlanContext, sim: SimulationResponse) -> SafetyCheck:
         ctx.uncertainty_scale,
         check_fragments,
         ctx.release_window_min,
+        ctx.observed_offset_s,
     )
     phys = run_monte_carlo_dispersion(
         scenario=ctx.scenario,
@@ -130,6 +134,7 @@ def run_safety_check(ctx: PlanContext, sim: SimulationResponse) -> SafetyCheck:
         seed_override=seed,
         release_window_min=ctx.release_window_min,
         snapshot_interval_s=CHECK_SAMPLE_S,
+        observed_offset_s=ctx.observed_offset_s,
     )
     snaps = [s for s in phys.snapshots if s.time_s < 3600.0]
 

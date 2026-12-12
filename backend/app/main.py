@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 import io
+import math
 import struct
 import time
 import zlib
@@ -51,6 +52,15 @@ from .scenarios import (
     get_scenario,
     reentry_half_width_min,
 )
+
+
+# Space-based infrared sees a reentry breakup within about a minute
+DETECTION_LATENCY_MIN = 1.0
+# The breakup the demo "sees": on time, at the nominal point (seconds after nominal)
+OBSERVED_OFFSET_S = 0.0
+# The forecast plan closes each stretch a slot early and late for the spread in breakup
+# time. Once the breakup is seen its time is known, so the re-issued closures don't.
+OBSERVED_PAD_SLOTS = 0
 
 
 def build_reentry_window(
@@ -178,6 +188,16 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
         if is_reentry
         else None
     )
+    # Re-plan on the breakup actually seen (here: on time, at the nominal point). The new
+    # plan takes over at the first 2-min slot after it is detected.
+    replan_at: int | None = None
+    forecast_slices = None
+    if reentry_window is not None and req.replan_on_breakup and reentry_window.half_width_min > 0:
+        seen_min = reentry_window.nominal_min + OBSERVED_OFFSET_S / 60.0
+        replan_at = int(math.ceil((seen_min + DETECTION_LATENCY_MIN) / 2.0) * 2)
+        reentry_window = reentry_window.model_copy(
+            update={"observed_breakup_min": round(seen_min, 2), "replan_min": float(replan_at)}
+        )
     engine_note: str | None = None
     use_surrogate = False
     if req.engine == "surrogate" and is_reentry:
@@ -258,6 +278,31 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
                 phys, static_poly, scenario.summary.heading_deg, margin_km, uncertainty_scale=u_eff
             )
             mc_coverage_pct = None
+            if replan_at is not None:
+                # Once the breakup is seen, its time and place are known: re-run the debris
+                # from it and re-issue the closures from the next slot on
+                observed = run_monte_carlo_dispersion(
+                    scenario=scenario,
+                    wind_profile=wind_profile,
+                    wind_speed_multiplier=req.wind_speed_multiplier,
+                    wind_dir_offset_deg=req.wind_dir_offset_deg,
+                    breakup_alt_km=req.breakup_alt_km,
+                    uncertainty_scale=u_eff,
+                    num_fragments=mc_frags,
+                    release_window_min=reentry_window.half_width_min,
+                    observed_offset_s=OBSERVED_OFFSET_S,
+                )
+                _, observed_static, _ = build_4d_hazard_slices(
+                    observed, uncertainty_scale=u_eff, risk_threshold_pc=req.risk_threshold_pc
+                )
+                observed_slices = track_segment_closures(
+                    observed, observed_static, scenario.summary.heading_deg, margin_km, uncertainty_scale=u_eff,
+                    pad_slots=OBSERVED_PAD_SLOTS,
+                )
+                forecast_slices = slices
+                slices = [sl for sl in forecast_slices if sl.time_min < replan_at] + [
+                    sl for sl in observed_slices if sl.time_min >= replan_at
+                ]
         else:
             # Margins calibrated against independent runs (scripts/calibrate_mc_margin.py)
             margin_by_band, mc_coverage_pct = mc_margins(scenario.summary.event_type)
@@ -309,6 +354,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
         plan_lead_min=(
             reentry_window.lead_min - reentry_window.half_width_min if reentry_window else 0.0
         ),
+        replan=(float(replan_at), forecast_slices) if forecast_slices is not None else None,
     )
     rocket_traj = build_rocket_trajectory(scenario, req.breakup_alt_km)
 
@@ -335,6 +381,7 @@ def _plan(req: SimulationRequest) -> tuple[SimulationResponse, PlanContext]:
         plan_fragments=plan_fragments,
         release_window_min=reentry_window.half_width_min if reentry_window else 0.0,
         risk_threshold_pc=req.risk_threshold_pc,
+        observed_offset_s=OBSERVED_OFFSET_S if forecast_slices is not None else None,
     )
     return sim, ctx
 

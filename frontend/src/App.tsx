@@ -74,6 +74,7 @@ const DEFAULT_REQUEST: SimulationRequest = {
   num_fragments: 2400,
   sensors: ALL_SENSORS_LOCKED,
   reentry_lead_min: 15,
+  replan_on_breakup: true,
 };
 
 /** Default breakup altitude per scenario: launch breakups lower, orbital reentry ~78 km. */
@@ -114,6 +115,8 @@ export const App: React.FC = () => {
   const [rightOpen, setRightOpen] = useState<boolean>(true);
   const [showVerticalRadar, setShowVerticalRadar] = useState<boolean>(false);
   const [demoStep, setDemoStep] = useState<number | null>(null);
+  // Spotlight: hide traffic and labels, frame the static footprint, so the closures read
+  const [spotlight, setSpotlight] = useState<boolean>(false);
 
   // Worldwide live ADS-B planes & click-anywhere breakup pin
   const [globalPlanes, setGlobalPlanes] = useState<GlobalPlaneTuple[]>([]);
@@ -306,6 +309,8 @@ export const App: React.FC = () => {
         handleToggleHorizon();
       } else if (e.key.toLowerCase() === "f") {
         handleToggleFocus();
+      } else if (e.key.toLowerCase() === "d") {
+        setSpotlight((v) => !v);
       } else if (e.key.toLowerCase() === "g") {
         setShowGlobalPlanes(true);
         setZoomWorldTrigger((n) => n + 1);
@@ -407,7 +412,12 @@ export const App: React.FC = () => {
         prevT < b.reopen_min &&
         currentTimeMin >= b.reopen_min
     );
-    if (crossed) {
+    const replanAt = sim.reentry_window?.replan_min ?? null;
+    if (replanAt !== null && prevT < replanAt && currentTimeMin >= replanAt) {
+      setReopenToast(
+        `Breakup seen at T+${sim.reentry_window?.observed_breakup_min} min · closures re-issued from T+${replanAt}`
+      );
+    } else if (crossed) {
       setReopenToast(
         `${crossed.band_label} reopened at T+${crossed.reopen_min} min`
       );
@@ -687,7 +697,7 @@ export const App: React.FC = () => {
         windSpeedMultiplier={request.wind_speed_multiplier}
         windDirOffsetDeg={request.wind_dir_offset_deg}
         globalPlanes={globalPlanes}
-        showGlobalPlanes={showGlobalPlanes}
+        showGlobalPlanes={showGlobalPlanes && !spotlight}
         dropPinMode={dropPinMode}
         onDropCustomBreakup={handleDropCustomBreakup}
         zoomWorldTrigger={zoomWorldTrigger}
@@ -700,7 +710,7 @@ export const App: React.FC = () => {
         onCameraChange={handleCameraChange}
         mapTheme={mapTheme}
         terrainExaggeration={terrainExaggeration}
-        showSpaceLayer={showSpaceLayer}
+        showSpaceLayer={showSpaceLayer && !spotlight}
         onGlobeModeChange={setIsGlobeMode}
         spaceCatalog={effectiveSpaceCatalog}
         followFlight={followFlight}
@@ -708,6 +718,9 @@ export const App: React.FC = () => {
         heldBandIds={heldBandIds}
         conjunction={conjunctionAlert}
         pdamGhostObjects={pdamGhostObjects}
+        spotlight={spotlight}
+        insetLeft={leftOpen ? 282 : 0}
+        insetRight={rightOpen ? 310 : 0}
       />
 
       {/* Unified 48px Top Command Bar */}
@@ -725,6 +738,7 @@ export const App: React.FC = () => {
         showSpaceLayer={showSpaceLayer}
         demoActive={demoStep !== null}
         focusMode={focusMode}
+        spotlight={spotlight}
         onScenarioChange={handleScenarioChange}
         onViewModeChange={setViewMode}
         onToggleGlobalPlanes={() => setShowGlobalPlanes((g) => !g)}
@@ -738,6 +752,7 @@ export const App: React.FC = () => {
         onToggleHorizon={handleToggleHorizon}
         onToggleDemo={() => applyDemoStep(demoStep === null ? 0 : null)}
         onToggleFocus={handleToggleFocus}
+        onToggleSpotlight={() => setSpotlight((v) => !v)}
         onOpenHotkeys={() => setHotkeysOpen(true)}
       />
 
@@ -1009,22 +1024,41 @@ export const App: React.FC = () => {
           className="map-legend glass-panel"
           style={{ left: leftOpen ? 296 : 10 }}
         >
-          <span className="legend-item">
-            <span className="legend-dot" style={{ background: "#10b981" }} />
-            Clear
-          </span>
-          <span className="legend-item">
-            <span className="legend-dot" style={{ background: "#fbbf24" }} />
-            Rerouted or held
-          </span>
-          <span className="legend-item">
-            <span className="legend-dot" style={{ background: "#ef4444" }} />
-            Blocked by static closure
-          </span>
-          <span className="legend-item">
-            <span className="legend-dot" style={{ background: "#7dd3fc" }} />
-            Other live traffic
-          </span>
+          {spotlight ? (
+            <>
+              <span className="legend-item">
+                <span className="legend-swatch" style={{ background: "rgba(244, 63, 94, 0.55)" }} />
+                4D closure now
+              </span>
+              <span className="legend-item">
+                <span className="legend-swatch dashed" />
+                Static closure, every level, all hour
+              </span>
+              <span className="legend-item">
+                <span className="legend-dot" style={{ background: "#a0a0a8" }} />
+                Flights
+              </span>
+            </>
+          ) : (
+            <>
+            <span className="legend-item">
+              <span className="legend-dot" style={{ background: "#10b981" }} />
+              Clear
+            </span>
+            <span className="legend-item">
+              <span className="legend-dot" style={{ background: "#fbbf24" }} />
+              Rerouted or held
+            </span>
+            <span className="legend-item">
+              <span className="legend-dot" style={{ background: "#ef4444" }} />
+              Blocked by static closure
+            </span>
+            <span className="legend-item">
+              <span className="legend-dot" style={{ background: "#7dd3fc" }} />
+              Other live traffic
+            </span>
+            </>
+          )}
           {isGlobeMode && showSpaceLayer && (
             <>
               <span className="legend-item">

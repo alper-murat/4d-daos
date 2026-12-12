@@ -855,3 +855,36 @@ def test_notam_reports_the_independent_check() -> None:
     assert "INDEPENDENT CHECK (4,800 FRAGMENTS, NEW RANDOM SEED): PASSED." in text
     assert "0 AIRCRAFT WITHIN 5 NM / 1,000 FT OF DEBRIS" in text
 
+
+
+from app.traffic import paths_agree_until  # noqa: E402
+
+
+def test_reentry_replans_on_the_breakup_seen_and_still_passes_the_check() -> None:
+    body = {"scenario_id": "iberian_reentry", "reentry_lead_min": 15.0}
+    forecast = client.post("/api/simulate", json=body).json()
+    live = client.post("/api/simulate", json={**body, "replan_on_breakup": True}).json()
+    w = live["reentry_window"]
+    # Breakup on time at T+3 (half a +/-3 min window), seen within a minute: re-issued at T+4
+    assert w["observed_breakup_min"] == 3.0 and w["replan_min"] == 4.0
+    assert forecast["reentry_window"]["replan_min"] is None
+    # Until the re-plan the forecast closures stand; after it, far less stays closed
+    key = lambda sl: (sl["time_min"], sl["band_id"], sl["area_km2"])  # noqa: E731
+    before = lambda d: sorted(key(sl) for sl in d["hazard_slices"] if sl["time_min"] < 4)  # noqa: E731
+    assert before(live) == before(forecast)
+    assert live["economics"]["volume_hours_saved_pct"] > forecast["economics"]["volume_hours_saved_pct"] + 15.0
+    assert live["economics"]["static_area_km2"] == forecast["economics"]["static_area_km2"]
+    # A flight is only re-cleared if it flew the same route as the forecast plan gave it until T+4
+    first = {f["callsign"]: f for f in forecast["flights"]}
+    recleared = [f for f in live["flights"] if "re-plan" in f["reroute_note"]]
+    assert recleared
+    for f in live["flights"]:
+        if f["daos_path_4d"] != first[f["callsign"]]["daos_path_4d"]:
+            assert paths_agree_until(first[f["callsign"]]["daos_path_4d"], f["daos_path_4d"], 4.0)
+        if f["max_risk_pc"] > 1e-7:
+            assert "controller action" in f["reroute_note"]
+    # Replayed on an independent run of the breakup seen
+    check = client.post("/api/safety-check", json={**body, "replan_on_breakup": True}).json()
+    assert check["passed"] is True and check["contained_pct"] >= 99.0
+    notam = client.post("/api/notam", json={**body, "replan_on_breakup": True}).json()["notam_text"]
+    assert "AMENDED T+04M: BREAKUP OBSERVED T+3M" in notam

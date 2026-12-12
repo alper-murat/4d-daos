@@ -4,6 +4,7 @@ import {
   BookOpen,
   Crosshair,
   Eye,
+  Focus,
   Globe,
   HelpCircle,
   MapPin,
@@ -28,6 +29,7 @@ interface TopCommandBarProps {
   showSpaceLayer: boolean;
   demoActive: boolean;
   focusMode: boolean;
+  spotlight: boolean;
   onScenarioChange: (id: ScenarioId) => void;
   onViewModeChange: (mode: ViewMode) => void;
   onToggleGlobalPlanes: () => void;
@@ -38,6 +40,7 @@ interface TopCommandBarProps {
   onToggleHorizon: () => void;
   onToggleDemo: () => void;
   onToggleFocus: () => void;
+  onToggleSpotlight: () => void;
   onOpenHotkeys: () => void;
 }
 
@@ -84,6 +87,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   showSpaceLayer,
   demoActive,
   focusMode,
+  spotlight,
   onScenarioChange,
   onViewModeChange,
   onToggleGlobalPlanes,
@@ -94,6 +98,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   onToggleHorizon,
   onToggleDemo,
   onToggleFocus,
+  onToggleSpotlight,
   onOpenHotkeys,
 }) => {
   const isCustom = scenarioId === "custom_global" && customLat !== undefined && customLon !== undefined;
@@ -164,6 +169,13 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           </IconButton>
         </div>
         <div className="icon-group">
+          <IconButton
+            title={spotlight ? "Show traffic and labels (D)" : "Spotlight the closures (D)"}
+            active={spotlight}
+            onClick={onToggleSpotlight}
+          >
+            <Focus size={14} />
+          </IconButton>
           <IconButton title="Place a breakup on the map" active={dropPinMode} onClick={onToggleDropPin}>
             <Crosshair size={14} />
           </IconButton>

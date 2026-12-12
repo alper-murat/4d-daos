@@ -13,6 +13,7 @@ const SHORTCUTS: [string, string][] = [
   ["S", "Satellites and debris"],
   ["A", "Controller approval for reopening"],
   ["C", "Follow the selected flight"],
+  ["D", "Spotlight the closures: hide traffic, frame the footprint"],
   ["F", "Hide panels"],
   ["?", "This list"],
   ["Esc", "Cancel pin, stop following, close dialogs"],

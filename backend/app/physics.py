@@ -112,6 +112,7 @@ def _deterministic_seed(
     uncertainty_scale: float,
     num_fragments: int,
     release_window_min: float = 0.0,
+    observed_offset_s: float | None = None,
 ) -> int:
     key = (
         f"{scenario_id}|{wind_speed_multiplier:.4f}|{wind_dir_offset_deg:.2f}|"
@@ -119,6 +120,8 @@ def _deterministic_seed(
     )
     if release_window_min > 0.0:
         key += f"|w{release_window_min:.3f}"
+    if observed_offset_s is not None:
+        key += f"|obs{observed_offset_s:.1f}"
     digest = hashlib.sha256(key.encode("utf-8")).digest()
     return int.from_bytes(digest[:8], "little") % (2**31 - 1)
 
@@ -178,6 +181,7 @@ def run_monte_carlo_dispersion(
     seed_override: int | None = None,
     release_window_min: float = 0.0,
     snapshot_interval_s: float | None = SWEEP_INTERVAL_S,
+    observed_offset_s: float | None = None,
 ) -> PhysicsRunResult:
     """Vectorized 3-DOF ballistic + atmospheric wind-drift debris dispersion simulator.
 
@@ -187,6 +191,9 @@ def run_monte_carlo_dispersion(
     T+0 is the earliest possible breakup, so the nominal breakup is at T+release_window_min.
     Each fragment still stands for one real fragment: the window spreads one event's
     fragments over the places and times it can happen, which is what the risk integrates.
+
+    observed_offset_s is the breakup once it has been seen: every fragment breaks up that
+    many seconds after nominal (0 = on time), on the same T+0 timeline as the window.
 
     snapshot_interval_s records the hazardous fragments below SNAPSHOT_CEILING_M every
     that many seconds (a multiple of DT_S): the hazard slices sweep each 2-minute slot
@@ -206,6 +213,7 @@ def run_monte_carlo_dispersion(
             uncertainty_scale,
             num_fragments,
             release_window_min,
+            observed_offset_s,
         )
     )
     rng = np.random.default_rng(seed)
@@ -287,6 +295,8 @@ def run_monte_carlo_dispersion(
     # Reentry window: breakup dt seconds after nominal happens dt * ground speed further
     # along the track. Fragments wait, inactive, until their own breakup time.
     release_offset_s = _sample_release_offsets_s(rng, num_fragments, window_s)
+    if observed_offset_s is not None:
+        release_offset_s = np.full(num_fragments, float(observed_offset_s))
     release_time_s = window_s + release_offset_s
     if window_s > 0.0:
         track_m = ground_speed_ms(summary.initial_speed_ms, alt0_km * 1000.0) * release_offset_s

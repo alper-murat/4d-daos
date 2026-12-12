@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 import shapely
@@ -269,6 +269,59 @@ class SliceRiskField:
         return float(np.sum(rates * dts))
 
 
+@dataclass(frozen=True)
+class _RouteChoice:
+    status: str
+    reroute_type: str
+    note: str
+    path: list[list[float]]
+    delay_min: float
+    fuel_kg: float
+    pc: float
+    unmitigated_pc: float
+
+
+def _position_at(path: list[list[float]], t_min: float) -> tuple[float, float, float] | None:
+    """Where a 4D path is at t_min, or None before it starts / after it ends."""
+    if not path or t_min < path[0][3] or t_min > path[-1][3]:
+        return None
+    for a, b in zip(path, path[1:]):
+        if a[3] <= t_min <= b[3]:
+            f = 0.0 if b[3] == a[3] else (t_min - a[3]) / (b[3] - a[3])
+            return (a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1]), a[2] + f * (b[2] - a[2]))
+    return None
+
+
+def _level_change_after(path: list[list[float]], t0_min: float, new_alt_m: float, ramp_min: float = 4.0) -> list[list[float]]:
+    """The same route, changing level from t0_min (over ramp_min) and holding the new one."""
+    out: list[list[float]] = []
+    start = _position_at(path, t0_min)
+    from_alt = start[2] if start is not None else path[0][2]
+    for lon, lat, alt, t in path:
+        if t > t0_min:
+            f = min(1.0, (t - t0_min) / ramp_min)
+            alt = round(from_alt + f * (new_alt_m - from_alt), 1)
+        out.append([lon, lat, alt, t])
+    return out
+
+
+def paths_agree_until(a: list[list[float]], b: list[list[float]], t_end_min: float) -> bool:
+    """True if two 4D paths are the same (within 2 km and 100 ft) at every minute before t_end_min."""
+    if not a or not b:
+        return False
+    t = math.floor(min(a[0][3], b[0][3]))
+    while t < t_end_min:
+        pa, pb = _position_at(a, t), _position_at(b, t)
+        if (pa is None) != (pb is None):
+            return False
+        if pa is not None and pb is not None:
+            kx = 111.32 * math.cos(math.radians(pa[1]))
+            if math.hypot((pa[0] - pb[0]) * kx, (pa[1] - pb[1]) * 110.57) > 2.0 or abs(pa[2] - pb[2]) > 30.0:
+                return False
+        t += 1
+    return True
+
+
 def evaluate_traffic_and_economics(
     scenario: ScenarioDefinition,
     slices: list[HazardSlice],
@@ -277,11 +330,17 @@ def evaluate_traffic_and_economics(
     flights_override: list[FlightSeed] | None = None,
     risk_threshold_pc: float = 1e-7,
     plan_lead_min: float = 0.0,
+    replan: tuple[float, list[HazardSlice]] | None = None,
 ) -> tuple[list[FlightPathResult], EconomicsSummary]:
     """Route every flight around the 4D slices and score it against the static closure.
 
     plan_lead_min is how long before T+0 the plan is made (a reentry forecast made ahead
     of the window). Flights that have not departed by then can still be held on the ground.
+
+    replan = (replan_at_min, initial_slices): the plan was first made on initial_slices and
+    re-issued at replan_at_min as `slices` (a reentry once its breakup is seen). Each flight
+    keeps its first route unless the route planned on the re-issued volumes is the same
+    up to replan_at_min.
     """
     origin_lat = scenario.summary.breakup_lat
     origin_lon = scenario.summary.breakup_lon
@@ -290,12 +349,9 @@ def evaluate_traffic_and_economics(
 
     risk_field = SliceRiskField(slices, origin_lat, origin_lon)
     _analyze_path = risk_field.analyze
-
-    def _evaluate(path_4d: list[list[float]]) -> tuple[bool, float]:
-        """(safe?, computed Pc). Safe = never enters a hazard slice and Pc < threshold."""
-        rates, dts, inside = _analyze_path(path_4d)
-        pc = pc_from_expected_impacts(float(np.sum(rates * dts)))
-        return (not bool(inside.any())) and pc < risk_threshold_pc, pc
+    replan_at = replan[0] if replan is not None else 0.0
+    initial_field = SliceRiskField(replan[1], origin_lat, origin_lon) if replan is not None else None
+    occupied_initial: set[tuple[int, int, int, int]] = set()
 
     # Track occupied 4D RVSM cells (t_bin_4m, fl_10, gx_20km, gy_20km) to separate rerouted aircraft
     occupied_rvsm_slots: set[tuple[int, int, int, int]] = set()
@@ -308,42 +364,53 @@ def evaluate_traffic_and_economics(
             keys.add((int(t_min // 4), fl_bucket, int(float(xk) // 20), int(float(yk) // 20)))
         return keys
 
-    results: list[FlightPathResult] = []
-    static_blocked_count = 0
-    daos_clear_count = 0
-    daos_rerouted_count = 0
-    daos_held_count = 0
-    risk_violations = 0
+    def _level_change_after_replan(
+        flight: FlightSeed, first: _RouteChoice, kept: _RouteChoice
+    ) -> _RouteChoice | None:
+        here = _position_at(first.path, replan_at)
+        if here is None:
+            return None
+        cur_fl = int(round(here[2] / FL_TO_METERS))
+        eastbound = ((flight.dest_lon - flight.orig_lon + 180.0) % 360.0 - 180.0) >= 0.0
+        levels = [310, 330, 350, 370, 390, 410, 430] if eastbound else [300, 320, 340, 360, 380, 400, 420]
+        cur_band = band_for_flight_level(cur_fl).band_id
+        for cand_fl in sorted(
+            (fl for fl in levels if band_for_flight_level(fl).band_id != cur_band),
+            key=lambda fl: (abs(fl - cur_fl), 0 if fl > cur_fl else 1),
+        ):
+            cand = _level_change_after(first.path, replan_at, cand_fl * FL_TO_METERS)
+            rates, dts, inside = _analyze_path(cand)
+            pc = pc_from_expected_impacts(float(np.sum(rates * dts)))
+            if not inside.any() and pc < risk_threshold_pc:
+                return replace(
+                    kept,
+                    status="REROUTED" if first.status == "CLEAR" else first.status,
+                    reroute_type="VERTICAL_STEP" if first.reroute_type == "NONE" else first.reroute_type,
+                    note=f"{first.note}; re-cleared to FL{cand_fl} at the T+{replan_at:g} re-plan",
+                    path=cand,
+                    pc=pc,
+                    delay_min=first.delay_min + 0.8,
+                    fuel_kg=first.fuel_kg + abs(cand_fl - cur_fl) * 1.15,
+                )
+        return None
 
-    total_delay_saved_min = 0.0
-    total_fuel_saved_kg = 0.0
-    max_risk_pc = 0.0
+    def _route(
+        flight: FlightSeed,
+        orig_path: list[list[float]],
+        static_blocked: bool,
+        burn_kg_km: float,
+        analyze,
+        occupied: set[tuple[int, int, int, int]],
+    ) -> _RouteChoice:
+        """Pick the least disruptive way to keep one flight below the target on one plan."""
 
-    active_flights = flights_override if flights_override is not None else scenario.flights
+        def evaluate(path_4d: list[list[float]]) -> tuple[bool, float]:
+            """(safe?, computed Pc). Safe = never enters a hazard slice and Pc < threshold."""
+            rates, dts, inside = analyze(path_4d)
+            pc = pc_from_expected_impacts(float(np.sum(rates * dts)))
+            return (not bool(inside.any())) and pc < risk_threshold_pc, pc
 
-    for flight in active_flights:
-        orig_path, _ = _sample_route_4d(flight, flight.cruise_fl, origin_lat, origin_lon)
-        if len(orig_path) < 2:
-            continue
-
-        burn_kg_km = 6.5 if flight.is_widebody else 2.8
-        static_blocked = False
-        if static_poly is not None:
-            for pt in orig_path:
-                if static_poly.contains(Point(pt[0], pt[1])):
-                    static_blocked = True
-                    break
-
-        static_status = "BLOCKED" if static_blocked else "CLEAR"
-        if static_blocked:
-            static_blocked_count += 1
-            static_delay_min = 42.0
-            static_fuel_kg = 220.0 * burn_kg_km
-        else:
-            static_delay_min = 0.0
-            static_fuel_kg = 0.0
-
-        rates, dts, inside = _analyze_path(orig_path)
+        rates, dts, inside = analyze(orig_path)
         unmitigated_pc = pc_from_expected_impacts(float(np.sum(rates * dts)))
         inside_idx = np.flatnonzero(inside)
 
@@ -359,7 +426,6 @@ def evaluate_traffic_and_economics(
             daos_delay_min = 0.0
             daos_fuel_kg = 0.0
             flight_risk_pc = unmitigated_pc
-            daos_clear_count += 1
         else:
             # Where the original path is in trouble: inside a slice, or else the stretch
             # that contributes most of its residual risk near a slice edge
@@ -407,12 +473,12 @@ def evaluate_traffic_and_economics(
                 cand_path = _vertical_candidate(cand_fl)
                 if len(cand_path) < 2:
                     continue
-                ok, pc = _evaluate(cand_path)
+                ok, pc = evaluate(cand_path)
                 if ok:
                     slots = _slot_keys_for_path(cand_path)
-                    if not (slots & occupied_rvsm_slots):
+                    if not (slots & occupied):
                         best_vertical = (cand_fl, cand_path, pc)
-                        occupied_rvsm_slots.update(slots)
+                        occupied.update(slots)
                         break
 
             # Fallback if all free RVSM slots collided with another reroute: ignore slot lock
@@ -421,7 +487,7 @@ def evaluate_traffic_and_economics(
                     cand_path = _vertical_candidate(cand_fl)
                     if len(cand_path) < 2:
                         continue
-                    ok, pc = _evaluate(cand_path)
+                    ok, pc = evaluate(cand_path)
                     if ok:
                         best_vertical = (cand_fl, cand_path, pc)
                         break
@@ -434,7 +500,6 @@ def evaluate_traffic_and_economics(
                 reroute_note = f"{direction} FL{flight.cruise_fl}→FL{cand_fl} to pass the debris"
                 daos_delay_min = 0.8
                 daos_fuel_kg = abs(cand_fl - flight.cruise_fl) * 1.15
-                daos_rerouted_count += 1
             else:
                 # Candidate 1B: Speed-Control ("Time-Shift") Rerouting (±6–10% cruise speed)
                 best_speed: tuple[float, list[list[float]], float] | None = None
@@ -449,7 +514,7 @@ def evaluate_traffic_and_economics(
                     )
                     if len(cand_path) < 2:
                         continue
-                    ok, pc = _evaluate(cand_path)
+                    ok, pc = evaluate(cand_path)
                     if ok:
                         best_speed = (spd_fac, cand_path, pc)
                         break
@@ -467,7 +532,6 @@ def evaluate_traffic_and_economics(
                         reroute_note = f"Speed {pct}% to pass behind the debris"
                         daos_delay_min = round(abs(pct) * 0.45, 1)
                         daos_fuel_kg = round(18.0 * (burn_kg_km / 2.8), 1)
-                    daos_rerouted_count += 1
                 else:
                     # Candidate 2: Smooth C1 Curved Lateral Detour (sin^2 bell)
                     total_km = max(
@@ -497,7 +561,7 @@ def evaluate_traffic_and_economics(
                             )
                             if len(cand_path) < 2:
                                 continue
-                            ok, pc = _evaluate(cand_path)
+                            ok, pc = evaluate(cand_path)
                             if ok and (best_lateral is None or extra_km < best_lateral[2]):
                                 best_lateral = (offset_mag * sign, cand_path, extra_km, pc)
                         if best_lateral is not None:
@@ -511,7 +575,6 @@ def evaluate_traffic_and_economics(
                         reroute_note = f"{abs(off_km):.0f} km detour to the {side} (+{extra_km:.0f} km flown)"
                         daos_delay_min = round(extra_km / flight.speed_km_min, 1)
                         daos_fuel_kg = round(extra_km * burn_kg_km, 1)
-                        daos_rerouted_count += 1
                     else:
                         # Fallback: vector away along the track, hold, then resume once the
                         # corridor is safe. Candidates are tried in order of total delay.
@@ -541,7 +604,7 @@ def evaluate_traffic_and_economics(
                                 )
                                 if len(cand_path) < 2:
                                     continue
-                                ok, pc = _evaluate(cand_path)
+                                ok, pc = evaluate(cand_path)
                                 if ok:
                                     best_ground = (pc, ground_min, cand_path)
                                     break
@@ -554,7 +617,7 @@ def evaluate_traffic_and_economics(
                             )
                             if len(cand_path) < 2:
                                 continue
-                            ok, pc = _evaluate(cand_path)
+                            ok, pc = evaluate(cand_path)
                             if ok:
                                 best_hold = (pc, hold_min, retreat, cand_path)
                                 break
@@ -585,7 +648,84 @@ def evaluate_traffic_and_economics(
                             reroute_note = "No option meets the Pc target: needs controller action"
                         daos_delay_min = hold_min + 2.0 * retreat
                         daos_fuel_kg = 0.0 if is_ground else (hold_min + 2.0 * retreat) * 6.5 * burn_kg_km * 0.55
-                        daos_held_count += 1
+
+        return _RouteChoice(
+            daos_status, reroute_type, reroute_note, daos_path, daos_delay_min, daos_fuel_kg, flight_risk_pc, unmitigated_pc
+        )
+
+    results: list[FlightPathResult] = []
+    static_blocked_count = 0
+    daos_clear_count = 0
+    daos_rerouted_count = 0
+    daos_held_count = 0
+    risk_violations = 0
+
+    total_delay_saved_min = 0.0
+    total_fuel_saved_kg = 0.0
+    max_risk_pc = 0.0
+
+    active_flights = flights_override if flights_override is not None else scenario.flights
+
+    for flight in active_flights:
+        orig_path, _ = _sample_route_4d(flight, flight.cruise_fl, origin_lat, origin_lon)
+        if len(orig_path) < 2:
+            continue
+
+        burn_kg_km = 6.5 if flight.is_widebody else 2.8
+        static_blocked = False
+        if static_poly is not None:
+            for pt in orig_path:
+                if static_poly.contains(Point(pt[0], pt[1])):
+                    static_blocked = True
+                    break
+
+        static_status = "BLOCKED" if static_blocked else "CLEAR"
+        if static_blocked:
+            static_blocked_count += 1
+            static_delay_min = 42.0
+            static_fuel_kg = 220.0 * burn_kg_km
+        else:
+            static_delay_min = 0.0
+            static_fuel_kg = 0.0
+
+        if replan is None:
+            choice = _route(flight, orig_path, static_blocked, burn_kg_km, _analyze_path, occupied_rvsm_slots)
+        else:
+            # What the forecast plan gave the flight, and what it gets if planned on the
+            # re-issued volumes. It can only take the second if the two agree up to the re-plan:
+            # nobody can be re-cleared for something they had to start doing before it.
+            first = _route(flight, orig_path, static_blocked, burn_kg_km, initial_field.analyze, occupied_initial)
+            second = _route(flight, orig_path, static_blocked, burn_kg_km, _analyze_path, occupied_rvsm_slots)
+            if second.path == first.path or paths_agree_until(first.path, second.path, replan_at):
+                choice = second
+                if second.path != first.path:
+                    choice = replace(second, note=f"After the T+{replan_at:g} re-plan: {second.note}")
+            else:
+                # Keep the forecast route, scored on the volumes actually in force
+                rates, dts, inside = _analyze_path(first.path)
+                choice = replace(first, pc=pc_from_expected_impacts(float(np.sum(rates * dts))))
+                if inside.any() or choice.pc >= risk_threshold_pc:
+                    # Re-clear it from where it is at the re-plan: a level change is what a
+                    # controller can give a flight already committed to its route
+                    fixed = _level_change_after_replan(flight, first, choice)
+                    choice = fixed or replace(
+                        choice,
+                        note=(
+                            f"{first.note}. Committed before the breakup was seen; on the debris seen "
+                            f"it is above the Pc target and no level change clears it: needs controller action"
+                        ),
+                    )
+            rates, dts, _ = _analyze_path(orig_path)
+            choice = replace(choice, unmitigated_pc=pc_from_expected_impacts(float(np.sum(rates * dts))))
+        daos_status, reroute_type, reroute_note = choice.status, choice.reroute_type, choice.note
+        daos_path, daos_delay_min, daos_fuel_kg = choice.path, choice.delay_min, choice.fuel_kg
+        flight_risk_pc, unmitigated_pc = choice.pc, choice.unmitigated_pc
+        if daos_status == "CLEAR":
+            daos_clear_count += 1
+        elif daos_status == "REROUTED":
+            daos_rerouted_count += 1
+        else:
+            daos_held_count += 1
 
         if flight_risk_pc >= risk_threshold_pc:
             risk_violations += 1

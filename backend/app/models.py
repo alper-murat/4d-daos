@@ -31,6 +31,8 @@ class SimulationRequest(BaseModel):
     # Reentry scenarios only: how long before the predicted reentry the plan is made.
     # The reentry window is +/- REENTRY_WINDOW_FRACTION of it (0 = breakup already observed).
     reentry_lead_min: float = Field(15.0, ge=0.0, le=30.0)
+    # Re-issue a reentry plan once the breakup is seen, instead of keeping the forecast plan
+    replan_on_breakup: bool = False
 
 
 class WindLayer(BaseModel):
@@ -181,6 +183,10 @@ class ReentryWindow(BaseModel):
     ground_speed_kms: float
     # Possible breakup points: [earliest, nominal, latest] as [lon, lat, alt_m]
     track_lonlat: list[list[float]]
+    # Re-plan once the breakup is seen: when it happened and when the new plan takes over
+    # (the next 2-min slot after detection), and how big the forecast plan's static closure was
+    observed_breakup_min: float | None = None
+    replan_min: float | None = None
 
 
 class SimulationResponse(BaseModel):

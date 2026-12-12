@@ -1213,6 +1213,16 @@ input[type="range"]::-moz-range-thumb {
   border-radius: 50%;
   display: inline-block;
 }
+.legend-swatch {
+  width: 12px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.legend-swatch.dashed {
+  background: rgba(239, 68, 68, 0.08);
+  border: 1.5px dashed rgba(248, 113, 113, 0.9);
+}
 
 /* Drawers, Banners, Modals */
 .vertical-radar-drawer {
@@ -1464,4 +1474,24 @@ input[type="range"]::-moz-range-thumb {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+/* Re-plan marker on the timeline: where the closures were re-issued on the breakup seen */
+.timeline-replan {
+  position: absolute;
+  top: -3px;
+  width: 3px;
+  height: 20px;
+  margin-left: -1.5px;
+  padding: 0;
+  border: none;
+  border-radius: 2px;
+  background: #c4b5fd;
+  cursor: pointer;
+  z-index: 1;
+}
+.chart-legend .key.replan {
+  width: 2px;
+  height: 10px;
+  background: #c4b5fd;
 }

@@ -385,6 +385,11 @@ interface MapViewportProps {
   /** Closest approach to the re-entry corridor, derived in App (drawn as a link line). */
   conjunction: ConjunctionAlert | null;
   pdamGhostObjects?: SpaceObject[];
+  /** Spotlight: strip traffic and labels so the closures read, and frame the static footprint top-down. */
+  spotlight: boolean;
+  /** Screen space the side panels cover, kept clear when framing. */
+  insetLeft: number;
+  insetRight: number;
 }
 
 interface HoverInfo {
@@ -575,6 +580,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   heldBandIds,
   conjunction,
   pdamGhostObjects,
+  spotlight,
+  insetLeft,
+  insetRight,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -856,6 +864,54 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       });
     }
   }, [sim]);
+
+  // Spotlight: frame the whole static footprint top-down, so the 4D pieces read at true size
+  // against it. Re-frame when the scenario or the footprint changes; restore the view on exit.
+  const spotlightKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !sim) return;
+    if (!spotlight) {
+      if (spotlightKeyRef.current !== null) {
+        spotlightKeyRef.current = null;
+        const mv = sim.scenario.map_view;
+        map.flyTo({ center: [mv.longitude, mv.latitude], zoom: mv.zoom, pitch: mv.pitch, bearing: mv.bearing, duration: 1000 });
+      }
+      return;
+    }
+    const poly = sim.static_closure_polygon;
+    if (poly.length < 3 || isGlobeRef.current) return;
+    const key = `${prevScenarioRef.current}|${Math.round(sim.economics.static_area_km2 / 1000)}|${insetLeft}|${insetRight}`;
+    if (spotlightKeyRef.current === key) return;
+    spotlightKeyRef.current = key;
+    const lons = poly.map(([lon]) => lon);
+    const lats = poly.map(([, lat]) => lat);
+    const box = map.getContainer().getBoundingClientRect();
+    // Keep at least 40% of the width for the map on small screens
+    const sideRoom = Math.max(0, box.width * 0.6);
+    const scale = Math.min(1, sideRoom / Math.max(1, insetLeft + insetRight));
+    const cam = map.cameraForBounds(
+      [
+        [Math.min(...lons), Math.min(...lats)],
+        [Math.max(...lons), Math.max(...lats)],
+      ],
+      {
+        padding: { left: insetLeft * scale + 24, right: insetRight * scale + 24, top: 70, bottom: 110 },
+        pitch: 0,
+        bearing: 0,
+      }
+    );
+    if (!cam) return;
+    // Stay above the zoom where the flat map turns into a globe (3.7); ease, don't fly, so the
+    // camera doesn't arc out through it on the way
+    map.easeTo({
+      center: cam.center,
+      zoom: Math.min(7.5, Math.max(3.8, cam.zoom ?? 5)),
+      pitch: 0,
+      bearing: 0,
+      duration: 1200,
+    });
+  }, [spotlight, sim, insetLeft, insetRight]);
 
   // Toggle between whole-Earth Globe + Space view and local aviation corridor
   useEffect(() => {
@@ -1321,7 +1377,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     }
 
     // 3. Ghost original paths for rerouted flights (in 4D-DAOS or Compare mode)
-    if (viewMode !== "static" && !isGlobeMode) {
+    if (viewMode !== "static" && !isGlobeMode && !spotlight) {
       const rerouted = sim.flights.filter((f) => f.daos_status === "REROUTED");
       layers.push(
         new PathLayer<FlightPathResult>({
@@ -1345,7 +1401,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     layers.push(
       new PathLayer<FlightPathResult>({
         id: "flight-active-paths",
-        data: sim.flights,
+        data: spotlight ? sim.flights.filter((f) => f.callsign === selectedCallsign) : sim.flights,
         pickable: true,
         widthUnits: "pixels",
         getPath: (f): [number, number, number][] => {
@@ -1392,7 +1448,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       })
       .filter((x): x is { flight: FlightPathResult; trail: [number, number, number][] } => x !== null);
 
-    if (contrails.length > 0) {
+    if (contrails.length > 0 && !spotlight) {
       layers.push(
         new PathLayer<{ flight: FlightPathResult; trail: [number, number, number][] }>({
           id: "flight-contrails",
@@ -1455,6 +1511,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       (m) =>
         selectedCallsign === m.flight.callsign ||
         (viewMode !== "static" &&
+          !spotlight &&
           (m.flight.daos_status === "REROUTED" || m.flight.daos_status === "HELD"))
     );
     if (maneuverHalos.length > 0) {
@@ -1552,7 +1609,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       if (selectedCallsign === f.callsign) {
         return [56, 189, 248, alphaOverride ?? 255];
       }
-      const a = alphaOverride ?? (selectedCallsign ? 125 : 250);
+      const a = alphaOverride ?? (selectedCallsign || spotlight ? 125 : 250);
       if (viewMode === "static") {
         return f.static_status === "BLOCKED" ? [239, 68, 68, a] : [16, 185, 129, a];
       }
@@ -1627,7 +1684,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
     // 6. Jet-Stream Wind Field Vector Arrows
     const windArrows = buildWindArrows(sim, windSpeedMultiplier, windDirOffsetDeg, verticalScale);
-    if (windArrows.length > 0) {
+    if (windArrows.length > 0 && !spotlight) {
       layers.push(
         new PathLayer<[number, number, number][]>({
           id: "jet-wind-arrows",
@@ -1692,9 +1749,14 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       const [, nominal, latest] = trackPts;
       const onTop = { depthCompare: "always" as const };
       // deck.gl's default font atlas is ASCII only
-      const windowLabel = `Breakup window T+0 to T+${Math.round(rw.closes_min)} min, +/-${Math.round(
-        rw.along_track_km
-      ).toLocaleString("en-US")} km`;
+      // After the re-plan the window has collapsed to the breakup seen: say so, and fade the window
+      const seen = rw.replan_min !== null && currentTimeMin >= rw.replan_min;
+      const windowLabel = seen
+        ? `Breakup seen here at T+${rw.observed_breakup_min} min: closures re-issued`
+        : `Breakup window T+0 to T+${Math.round(rw.closes_min)} min, +/-${Math.round(
+            rw.along_track_km
+          ).toLocaleString("en-US")} km`;
+      const windowAlpha = seen ? 0.35 : 1;
       layers.push(
         new PathLayer<[number, number, number][]>({
           id: "reentry-window-corridor",
@@ -1702,7 +1764,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           pickable: false,
           widthUnits: "pixels",
           getPath: (d) => d,
-          getColor: [196, 181, 253, 40],
+          getColor: [196, 181, 253, Math.round(40 * windowAlpha)],
+          updateTriggers: { getColor: [windowAlpha] },
           getWidth: 14,
           capRounded: true,
           parameters: onTop,
@@ -1713,13 +1776,15 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           pickable: false,
           widthUnits: "pixels",
           getPath: (d) => d,
-          getColor: [196, 181, 253, 235],
+          getColor: [196, 181, 253, Math.round(235 * windowAlpha)],
+          updateTriggers: { getColor: [windowAlpha] },
           getWidth: 2.5,
           parameters: onTop,
         }),
         new ScatterplotLayer<[number, number, number]>({
           id: "reentry-window-ends",
-          data: [trackPts[0], latest],
+          // Once seen, mark the breakup point instead of the window's ends
+          data: seen ? [nominal] : [trackPts[0], latest],
           pickable: false,
           radiusUnits: "pixels",
           getPosition: (d) => d,
@@ -2451,6 +2516,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     heldBandIds,
     pdamGhostObjects,
     conjunction,
+    spotlight,
   ]);
 
   return (

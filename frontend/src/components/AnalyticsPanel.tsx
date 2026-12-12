@@ -146,6 +146,7 @@ const ClosedOverHourChart: React.FC<{ sim: SimulationResponse; currentTimeMin: n
   const meanPct = Math.round((100 * series.reduce((acc, p) => acc + p.share, 0)) / series.length);
   const playX = x(Math.min(60, Math.max(0, currentTimeMin)));
   const hovered = hover === null ? null : series[hover];
+  const replanAt = sim.reentry_window?.replan_min ?? null;
 
   const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
@@ -204,6 +205,9 @@ const ClosedOverHourChart: React.FC<{ sim: SimulationResponse; currentTimeMin: n
         />
         <path d={line} fill="none" stroke="#338ced" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
 
+        {replanAt !== null && (
+          <line x1={x(replanAt)} x2={x(replanAt)} y1={padT - 4} y2={y(0)} stroke="#c4b5fd" strokeWidth={1.5} />
+        )}
         <line x1={playX} y1={padT - 4} x2={playX} y2={y(0)} stroke="#ececee" strokeWidth={1.25} />
         {hovered && (
           <line
@@ -244,6 +248,12 @@ const ClosedOverHourChart: React.FC<{ sim: SimulationResponse; currentTimeMin: n
           <span className="key dashed" />
           Static closure <span className="mono">100%</span>
         </span>
+        {replanAt !== null && (
+          <span>
+            <span className="key replan" />
+            Re-plan <span className="mono">T+{replanAt}</span>
+          </span>
+        )}
       </div>
       <table className="sr-only">
         <caption>Share of the static closure's airspace closed by the 4D plan</caption>

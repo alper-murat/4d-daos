@@ -227,6 +227,21 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   </span>
                 </div>
               )}
+              {(request.reentry_lead_min ?? 15) > 0 && (
+                <div className="field-row" title="Once sensors see the breakup, its time and place are known: re-run the debris from it and re-issue the closures from the next 2-minute slot">
+                  <span>
+                    Re-plan when breakup is seen
+                    {reentryWindow?.replan_min != null && (
+                      <span className="muted"> · T+{fmtMin(reentryWindow.replan_min)}</span>
+                    )}
+                  </span>
+                  <Switch
+                    label="Re-plan when breakup is seen"
+                    on={request.replan_on_breakup ?? false}
+                    onChange={() => onUpdateRequest({ replan_on_breakup: !(request.replan_on_breakup ?? false) })}
+                  />
+                </div>
+              )}
               <p className="note">
                 Reentry debris is too scattered to split sideways, so the footprint is cut into 150 km stretches
                 along the track. Each stretch closes, band by band, only while debris is crossing it.

@@ -30,6 +30,8 @@ export interface SimulationRequest {
   sensors?: SensorLocks;
   /** Reentry scenarios: minutes before predicted reentry the plan is made (window = ±20%). */
   reentry_lead_min?: number;
+  /** Re-issue a reentry plan once the breakup is seen. */
+  replan_on_breakup?: boolean;
 }
 
 export interface WindLayer {
@@ -175,6 +177,9 @@ export interface ReentryWindow {
   ground_speed_kms: number;
   /** [earliest, nominal, latest] possible breakup points as [lon, lat, alt_m]. */
   track_lonlat: [number, number, number][];
+  /** Re-plan on the breakup seen: when it broke up, and when the re-issued plan takes over. */
+  observed_breakup_min: number | null;
+  replan_min: number | null;
 }
 
 export interface SimulationResponse {

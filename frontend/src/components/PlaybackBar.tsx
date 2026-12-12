@@ -53,6 +53,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   }
   // With a reentry window, T+0 is the earliest possible breakup, not the breakup itself
   const hasWindow = (sim?.reentry_window?.half_width_min ?? 0) > 0;
+  const replanAt = sim?.reentry_window?.replan_min ?? null;
 
   return (
     <div className="playback-bar glass-panel">
@@ -75,6 +76,15 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
       {/* Annotated Milestone Scrubber */}
       <div className="timeline-wrap">
         <div className="timeline-track-row">
+          {replanAt !== null && (
+            <button
+              className="timeline-replan"
+              style={{ left: `${(replanAt / 60) * 100}%` }}
+              onClick={() => onSeek(replanAt)}
+              title={`Breakup seen at T+${sim?.reentry_window?.observed_breakup_min} min: closures re-issued from T+${replanAt}`}
+              aria-label={`Jump to the re-plan at T+${replanAt} min`}
+            />
+          )}
           <input
             type="range"
             min={0}

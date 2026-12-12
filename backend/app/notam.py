@@ -108,6 +108,11 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
             f"PREDICTED {rw.lead_min:.0f} MIN AHEAD), "
             f"+/-{rw.along_track_km:,.0f} KM ALONG TRACK {sim.scenario.heading_deg:03.0f} DEG TRUE.",
         ]
+        if rw.replan_min is not None and rw.observed_breakup_min is not None:
+            event_lines.append(
+                f"   AMENDED T+{rw.replan_min:02.0f}M: BREAKUP OBSERVED T+{rw.observed_breakup_min:g}M AT NOMINAL "
+                f"POINT. CLOSURES FROM T+{rw.replan_min:02.0f}M FOLLOW THE OBSERVED DEBRIS."
+            )
     elif rw is not None:
         event_lines = [f"E) UNCONTROLLED REENTRY OF SPACE OBJECT, BREAKUP OBSERVED NEAR {position}."]
     else:

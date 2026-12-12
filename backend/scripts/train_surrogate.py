@@ -36,8 +36,8 @@ MC_REFERENCE_FRAGMENTS = 2400
 # Wind profiles the model learns from: the three cached scenario profiles plus random
 # synthetic ones, so live Open-Meteo winds at a dropped pin are inside the training range.
 CACHED_PROFILES = ["caribbean_breakup", "iberian_reentry", "cape_canaveral_abort"]
-RUNS_PER_CACHED_PROFILE = 110
-SYNTHETIC_RUNS = 200
+RUNS_PER_CACHED_PROFILE = 220
+SYNTHETIC_RUNS = 400
 
 # Vehicle states spanning every scenario and the dropped-pin default (heading is free).
 SPEED_RANGE_MS = (1600.0, 2250.0)
@@ -244,12 +244,14 @@ def main() -> None:
     run_arr = np.asarray(run_ids, dtype=np.int32)
 
     # Group split by run (no leakage between splits):
-    #   70% train the models, 15% calibrate the conformal margins,
+    #   60% train the models, 25% calibrate the conformal margins,
     #   15% held-out test runs that are only used to *measure* coverage.
+    # Slices of one run move together, so the margin's quantile is only as steady as the
+    # number of calibration runs: it gets a quarter of them.
     all_runs = np.arange(run_counter)
     rng.shuffle(all_runs)
-    n_train = int(0.70 * run_counter)
-    n_cal = int(0.15 * run_counter)
+    n_train = int(0.60 * run_counter)
+    n_cal = int(0.25 * run_counter)
     train_runs = set(all_runs[:n_train].tolist())
     cal_runs = set(all_runs[n_train : n_train + n_cal].tolist())
 

@@ -131,7 +131,7 @@ def build_digital_notam(sim: SimulationResponse, check: SafetyCheck | None = Non
             "   BAND RELEASE SCHEDULE (HIGHEST BANDS REOPEN FIRST):",
             *band_lines,
             f"   PEAK AIRCRAFT IMPACT RISK PC {sim.economics.max_aircraft_risk_pc:.2E} "
-            f"(CRITERION: < {sim.engine_metrics.risk_threshold_pc:.2E}, KE > 15 J): {compliance}.",
+            f"(CRITERION: < {sim.engine_metrics.risk_threshold_pc:.2E}, FRAGMENTS > 1 G): {compliance}.",
             buffer_line,
             *(notam_lines(check) if check is not None else []),
             f"   ESTIMATED VOLUME-HOURS SAVED: {sim.economics.volume_hours_saved_pct:.1f}% "

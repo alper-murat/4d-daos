@@ -42,7 +42,7 @@ from app.scenarios import SCENARIOS, ScenarioDefinition, reentry_half_width_min
 
 TARGET = 0.95
 CALIBRATE_REENTRY = False
-PAIRS = {"launch_anomaly": 60, **({"reentry": 60} if CALIBRATE_REENTRY else {})}
+PAIRS = {"launch_anomaly": 120, **({"reentry": 60} if CALIBRATE_REENTRY else {})}
 LAUNCH_SCENARIOS = ["caribbean_breakup", "cape_canaveral_abort"]
 FRAGMENTS = 2400
 

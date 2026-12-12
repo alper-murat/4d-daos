@@ -17,12 +17,18 @@ from .airspace import (
     static_polygon_from_slices,
 )
 from .models import DebrisFootprint, DebrisParticleFrame, FragmentEvent, HazardSlice, ScenarioSummary, WindLayer
+from . import breakup_model as sbm
 from .physics import (
+    FRAGMENT_DRAG_COEFF,
     GRAVITY_MS2,
+    LAUNCH_DV_MAX_MS,
+    LAUNCH_LC_MAX_M,
+    LAUNCH_LC_MIN_M,
     atmospheric_density,
     build_footprint,
     local_km_to_lonlat,
     run_monte_carlo_dispersion,
+    size_class,
 )
 from .risk import slice_pc_per_minute
 from .scenarios import SCENARIOS, ScenarioDefinition
@@ -180,20 +186,20 @@ def _fast_particle_preview(
     wind_u = base_u * cos_r - base_v * sin_r
     wind_v = base_u * sin_r + base_v * cos_r
 
-    mass_class = rng.choice(4, size=n_particles, p=[0.12, 0.25, 0.33, 0.30]).astype(np.int32)
-    beta = np.empty(n_particles, dtype=np.float64)
-    dv_sigma = np.empty(n_particles, dtype=np.float64)
-    for cls, (b_lo, b_hi, sig) in enumerate(
-        [(350.0, 1200.0, 65.0), (35.0, 160.0, 115.0), (4.5, 22.0, 175.0), (0.85, 3.8, 230.0)]
-    ):
-        mask = mass_class == cls
-        beta[mask] = rng.uniform(b_lo, b_hi, size=mask.sum())
-        dv_sigma[mask] = sig
+    # The same fragments as the Monte Carlo: the NASA breakup model for a rocket-body explosion
+    lc = sbm.sample_lengths(rng, n_particles, LAUNCH_LC_MIN_M, LAUNCH_LC_MAX_M, sbm.EXPLOSION_COUNT_EXP)
+    chi = sbm.log10_area_to_mass(lc, "rocket_body", rng)
+    area_to_mass = 10.0**chi
+    mass_class = size_class(sbm.area_m2(lc) / area_to_mass)
+    beta = 1.0 / (FRAGMENT_DRAG_COEFF * area_to_mass)
+    kick = sbm.kick_ms(chi, "explosion", rng, LAUNCH_DV_MAX_MS) * (0.85 + 0.25 * uncertainty_scale) / 1.1
+    kick_dir = rng.standard_normal((3, n_particles))
+    kick_dir /= np.linalg.norm(kick_dir, axis=0)
 
     hr = math.radians(summary.heading_deg)
-    vx = summary.initial_speed_ms * math.sin(hr) + rng.normal(0.0, dv_sigma)
-    vy = summary.initial_speed_ms * math.cos(hr) + rng.normal(0.0, dv_sigma)
-    vz = summary.initial_vz_ms + rng.normal(0.0, dv_sigma * 0.65)
+    vx = summary.initial_speed_ms * math.sin(hr) + kick_dir[0] * kick
+    vy = summary.initial_speed_ms * math.cos(hr) + kick_dir[1] * kick
+    vz = summary.initial_vz_ms + kick_dir[2] * kick
     x = rng.normal(0.0, 1100.0 * uncertainty_scale, size=n_particles)
     y = rng.normal(0.0, 1100.0 * uncertainty_scale, size=n_particles)
     z = np.clip(breakup_alt_km * 1000.0 + rng.normal(0.0, 800.0, size=n_particles), 15000.0, 110000.0)

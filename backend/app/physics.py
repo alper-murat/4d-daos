@@ -5,13 +5,33 @@ import math
 from dataclasses import dataclass, field
 import numpy as np
 
+from . import breakup_model as sbm
 from .models import DebrisFootprint, DebrisParticleFrame, FragmentEvent, WindLayer
 from .scenarios import ScenarioDefinition
 
 
 EARTH_RADIUS_M = 6_371_000.0
 GRAVITY_MS2 = 9.80665
-AIRCRAFT_TYPICAL_SPEED_MS = 235.0
+# Aircraft hazard criterion: a fragment is hazardous to aircraft above this mass. In the
+# Range Commanders Council's aircraft vulnerability work (RCC 321-23), steel or aluminium
+# pieces as small as 1 g can critically damage a windshield or an engine (tungsten 0.5 g).
+# Every such fragment is counted as if it could bring the aircraft down. That is
+# conservative: the RCC models take only fragments over 300 g as catastrophic wherever
+# they hit. There is no energy test. 15 J is the threshold for injuring a person on the
+# ground; an aircraft at 235 m/s meets a 1 g fragment with at least 28 J.
+AIRCRAFT_HAZARD_MIN_MASS_KG = 0.001
+
+# Launch breakups: fragments from the NASA Standard Breakup Model for a rocket-body explosion
+# (app/breakup_model.py). The default 2,400 fragments are the model's count down to 2.4 cm
+# (S = 1); another fragment count scales S, so the sizes keep the same distribution.
+LAUNCH_FRAGMENTS_DEFAULT = 2400
+LAUNCH_LC_MIN_M = sbm.explosion_lc_min(LAUNCH_FRAGMENTS_DEFAULT)
+LAUNCH_LC_MAX_M = 2.5
+LAUNCH_DV_MAX_MS = 1000.0
+# Drag coefficient of a tumbling fragment falling through the atmosphere (ballistic
+# coefficient m / (Cd A))
+FRAGMENT_DRAG_COEFF = 1.0
+LAUNCH_FRAGMENT_MODEL = "sbm"  # or "classes": the four hand-set classes reentries use
 SIM_DURATION_S = 3600
 FRAME_INTERVAL_S = 120  # 2-minute intervals -> 31 frames (0..60 min)
 DT_S = 2.0
@@ -198,6 +218,11 @@ def lonlat_to_local_km(
     return x_km, y_km
 
 
+def size_class(mass_kg: np.ndarray) -> np.ndarray:
+    """Heavy (1 kg and up), medium (100 g), light (10 g) and ultra-light, for drawing."""
+    return (3 - np.searchsorted([0.01, 0.1, 1.0], mass_kg, side="right")).astype(np.int32)
+
+
 def run_monte_carlo_dispersion(
     scenario: ScenarioDefinition,
     wind_profile: list[WindLayer],
@@ -259,7 +284,19 @@ def run_monte_carlo_dispersion(
     wind_u = base_u * cos_r - base_v * sin_r
     wind_v = base_u * sin_r + base_v * cos_r
 
-    # Sample fragment classes:
+    # Launch breakups: size, area-to-mass ratio and kick from the NASA breakup model
+    launch_sbm = summary.event_type == "launch_anomaly" and LAUNCH_FRAGMENT_MODEL == "sbm"
+    if launch_sbm:
+        lc = sbm.sample_lengths(
+            rng, num_fragments, LAUNCH_LC_MIN_M, LAUNCH_LC_MAX_M, sbm.EXPLOSION_COUNT_EXP
+        )
+        chi = sbm.log10_area_to_mass(lc, "rocket_body", rng)
+        area_to_mass = 10.0**chi
+        sbm_mass = sbm.area_m2(lc) / area_to_mass
+        sbm_beta = 1.0 / (FRAGMENT_DRAG_COEFF * area_to_mass)
+        sbm_kick = sbm.kick_ms(chi, "explosion", rng, LAUNCH_DV_MAX_MS)
+
+    # Sample fragment classes (reentries; launch breakups keep the class only to draw by):
     # 0: Heavy core/engines (12%)
     # 1: Medium structural frames/tanks (25%)
     # 2: Light composite panels (33%)
@@ -292,6 +329,11 @@ def run_monte_carlo_dispersion(
     mass_kg[m3] = rng.uniform(0.02, 0.25, size=m3.sum())
     dv_sigma[m3] = 230.0
 
+    if launch_sbm:
+        mass_kg = sbm_mass
+        beta = sbm_beta
+        mass_class = size_class(mass_kg)
+
     # Fragments that burn up never reach airspace: they stay in the arrays (so the random
     # draws below don't depend on the survival table) but are never hazardous or drawn.
     survival = np.asarray(scenario.survival_by_class, dtype=np.float64)
@@ -311,10 +353,20 @@ def run_monte_carlo_dispersion(
         110000.0,
     )
 
-    dv_scale = dv_sigma * (0.85 + 0.25 * uncertainty_scale)
-    vx = vx0 + rng.normal(0.0, dv_scale)
-    vy = vy0 + rng.normal(0.0, dv_scale)
-    vz = vz0 + rng.normal(0.0, dv_scale * 0.65)
+    if launch_sbm:
+        # The model's kick in a random direction, widened like the rest of the dispersion
+        # when tracking is lost (x1 with every sensor locked)
+        kick_dir = rng.standard_normal((3, num_fragments))
+        kick_dir /= np.linalg.norm(kick_dir, axis=0)
+        kick = sbm_kick * (0.85 + 0.25 * uncertainty_scale) / 1.1
+        vx = vx0 + kick_dir[0] * kick
+        vy = vy0 + kick_dir[1] * kick
+        vz = vz0 + kick_dir[2] * kick
+    else:
+        dv_scale = dv_sigma * (0.85 + 0.25 * uncertainty_scale)
+        vx = vx0 + rng.normal(0.0, dv_scale)
+        vy = vy0 + rng.normal(0.0, dv_scale)
+        vz = vz0 + rng.normal(0.0, dv_scale * 0.65)
 
     # Per-fragment persistent wind perturbation (turbulence & forecast uncertainty)
     wind_err_u = rng.normal(0.0, 6.5 * uncertainty_scale, size=num_fragments)
@@ -355,10 +407,7 @@ def run_monte_carlo_dispersion(
         x_km = x / 1000.0
         y_km = y / 1000.0
         lon, lat = local_km_to_lonlat(x_km, y_km, summary.breakup_lat, summary.breakup_lon)
-        # Aircraft collision kinetic energy includes typical cruise velocity (235 m/s)
-        v_rel_sq = vx * vx + vy * vy + vz * vz + AIRCRAFT_TYPICAL_SPEED_MS**2
-        ek_j = 0.5 * mass_kg * v_rel_sq
-        hazardous = (z > 0.0) & (ek_j > 15.0) & (mass_kg > 0.001) & survives & released
+        hazardous = (z > 0.0) & (mass_kg > AIRCRAFT_HAZARD_MIN_MASS_KG) & survives & released
 
         frames.append(
             SimulationFrameData(
@@ -396,12 +445,10 @@ def run_monte_carlo_dispersion(
     snapshots: list[FragmentSnapshot] = []
 
     def _record_snapshot(time_s: float) -> None:
-        v_rel_sq = vx * vx + vy * vy + vz * vz + AIRCRAFT_TYPICAL_SPEED_MS**2
         hazardous = (
             (z > 0.0)
             & (z <= SNAPSHOT_CEILING_M)
-            & (0.5 * mass_kg * v_rel_sq > 15.0)
-            & (mass_kg > 0.001)
+            & (mass_kg > AIRCRAFT_HAZARD_MIN_MASS_KG)
             & survives
             & released
         )

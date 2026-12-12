@@ -1,8 +1,8 @@
 """Breakups in orbit: the fragment cloud, how it spreads, and which pieces come down when.
 
-Fragments: the NASA Standard Breakup Model (Johnson et al. 2001, "NASA's new breakup model
-of EVOLVE 4.0"; Krisko 2011), for fragments of 10 cm and up, the size the space surveillance
-network tracks in low orbit:
+Fragments: the NASA Standard Breakup Model (app/breakup_model.py; Johnson et al. 2001,
+"NASA's new breakup model of EVOLVE 4.0"; Krisko 2011), for fragments of 10 cm and up, the
+size the space surveillance network tracks in low orbit:
 - how many: 6 S Lc^-1.6 for an explosion, 0.1 M^0.75 Lc^-1.71 for a catastrophic collision
   (M = both masses, kg; Lc = characteristic length, m)
 - area-to-mass ratio: the model's distributions in log10(A/m) for spacecraft and rocket-body
@@ -37,6 +37,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 from scipy.special import i0e, i1e
 
+from . import breakup_model as sbm
 from .reentry_watch import (
     MAX_PLAN_LAT_DEG,
     Elements,
@@ -146,63 +147,20 @@ BREAKUP_U_DEG = 35.0
 BREAKUP_LON_DEG = 10.0
 
 
-# --- NASA Standard Breakup Model: area-to-mass ratio distributions (log10 A/m, m^2/kg) ---
-
-def _piecewise(x: np.ndarray, lo: float, hi: float, v_lo: float, v_hi: float) -> np.ndarray:
-    """v_lo below lo, v_hi above hi, linear between."""
-    f = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
-    return v_lo + f * (v_hi - v_lo)
-
-
-def _am_large(lam: np.ndarray, object_class: str, rng: np.random.Generator) -> np.ndarray:
-    """Fragments over 11 cm: a mix of two normals in log10(A/m)."""
-    if object_class == "rocket_body":
-        alpha = _piecewise(lam, -1.4, 0.0, 1.0, 0.5)
-        mu1 = _piecewise(lam, -0.5, 0.0, -0.45, -0.9)
-        s1 = np.full_like(lam, 0.55)
-        mu2 = np.full_like(lam, -0.9)
-        s2 = _piecewise(lam, -1.0, 0.1, 0.28, 0.1)
-    else:
-        alpha = _piecewise(lam, -1.95, 0.55, 0.0, 1.0)
-        mu1 = _piecewise(lam, -1.1, 0.0, -0.6, -0.95)
-        s1 = _piecewise(lam, -1.3, -0.3, 0.1, 0.3)
-        mu2 = _piecewise(lam, -0.7, -0.1, -1.2, -2.0)
-        s2 = _piecewise(lam, -0.5, -0.3, 0.5, 0.3)
-    first = rng.random(lam.shape) < alpha
-    z = rng.standard_normal(lam.shape)
-    return np.where(first, mu1 + s1 * z, mu2 + s2 * z)
-
-
-def _am_small(lam: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Fragments under 8 cm: one normal in log10(A/m)."""
-    mu = _piecewise(lam, -1.75, -1.25, -0.3, -1.0)
-    sigma = np.where(lam <= -3.5, 0.2, 0.2 + 0.1333 * (lam + 3.5))
-    return mu + sigma * rng.standard_normal(lam.shape)
-
-
 def sample_fragments(event: BreakupEvent, rng: np.random.Generator) -> dict[str, np.ndarray]:
     """Sizes, area-to-mass ratios and velocity kicks (m/s) of the tracked fragments."""
     if event.kind == "collision":
         m_total = event.parent_mass_kg + event.projectile_mass_kg
-        beta = 1.71
-        count = int(round(0.1 * m_total**0.75 * LC_MIN_M**-beta))
+        exponent = sbm.COLLISION_COUNT_EXP
+        count = int(round(sbm.COLLISION_COUNT_COEF * m_total**0.75 * LC_MIN_M**-exponent))
     else:
-        beta = 1.6
-        count = int(round(6.0 * 1.0 * LC_MIN_M**-beta))
-    lc = LC_MIN_M * rng.random(count) ** (-1.0 / beta)
-    lc = np.minimum(lc, LC_MAX_M)
-    lam = np.log10(lc)
-    # Between 8 and 11 cm the model bridges its small- and large-fragment distributions
-    use_large = rng.random(count) < np.clip((lc - 0.08) / 0.03, 0.0, 1.0)
-    chi = np.where(use_large, _am_large(lam, event.object_class, rng), _am_small(lam, rng))
+        exponent = sbm.EXPLOSION_COUNT_EXP
+        count = int(round(sbm.EXPLOSION_COUNT_COEF * 1.0 * LC_MIN_M**-exponent))
+    lc = sbm.sample_lengths(rng, count, LC_MIN_M, LC_MAX_M, exponent)
+    chi = sbm.log10_area_to_mass(lc, event.object_class, rng)
     am = 10.0**chi
-    area = 0.556945 * lc**2.0047077
-    mass = area / am
-    if event.kind == "collision":
-        mu_dv = 0.9 * chi + 2.9
-    else:
-        mu_dv = 0.2 * chi + 1.85
-    dv = np.minimum(10.0 ** (mu_dv + 0.4 * rng.standard_normal(count)), DV_MAX_MS)
+    mass = sbm.area_m2(lc) / am
+    dv = sbm.kick_ms(chi, event.kind, rng, DV_MAX_MS)
     return {"lc": lc, "am": am, "mass": mass, "dv": dv}
 
 

@@ -60,7 +60,7 @@ import { footprintFrame } from "../utils/footprintFx";
 import { dashRing, hazardArea } from "../utils/hazardArea";
 import { windFlowFrame, type WindStreak } from "../utils/windFlow";
 import { reentryWindowFrame } from "../utils/reentryWindowFx";
-import { declutterLabels, LABEL_PRIORITY, labelCollision, overlayViewport, spreadStack } from "../utils/labelCollision";
+import { declutterLabels, LABEL_PRIORITY, labelCollision, labelsOnTop, overlayViewport, spreadStack } from "../utils/labelCollision";
 import { cooledColor, debrisTrails, ENGINE_MIN_KG, SIZE_RGB, touchdowns, type Touchdown, type Trail } from "../utils/debrisSizeFx";
 import { FAA_CLOSED_MIN, FAA_ZONES, recordComparison, ringAreaKm2, type FaaZone } from "../utils/flight7Record";
 import { BAND_RGB, closedShare, lonLatAt, nowPlane, spaceTimeData, staticLabelAt, type Pos as StPos, type Slab, type StFlight } from "../utils/spaceTime";
@@ -590,6 +590,28 @@ function interpolateFlightPose(
   };
 }
 
+/**
+ * A route's alpha at each of its points (one a minute): `peak` where the flight is about to fly,
+ * easing down over the next `aheadMin` minutes, `base` everywhere else. The whole hour's route
+ * stays readable, faint, and only the stretch ahead of each aircraft stands out.
+ */
+function routeAlphas(
+  path: [number, number, number, number][],
+  tMin: number,
+  base: number,
+  peak: number,
+  aheadMin = 15
+): number[] {
+  return path.map((pt) => {
+    const ahead = pt[3] - tMin;
+    if (ahead < -1 || ahead > aheadMin) return base;
+    const x = Math.max(0, ahead) / aheadMin;
+    // In over the minute behind the aircraft (the contrail covers the rest), out ahead of it
+    const w = ahead < 0 ? 1 + ahead : 1 - x * x * (3 - 2 * x);
+    return base + (peak - base) * w;
+  });
+}
+
 function sliceContrailPath(
   path: [number, number, number, number][],
   tMin: number,
@@ -844,8 +866,10 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
     mapRef.current = map;
     overlayRef.current = overlay;
+    (window as unknown as { __STRATA_MAP__?: maplibregl.Map }).__STRATA_MAP__ = map;
 
     return () => {
+      delete (window as unknown as { __STRATA_MAP__?: maplibregl.Map }).__STRATA_MAP__;
       overlay.finalize();
       map.remove();
       mapRef.current = null;
@@ -1982,8 +2006,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               lat,
               alt * verticalScale,
             ]),
-          getColor: [248, 113, 113, 68],
-          getWidth: 1.4,
+          // Faint: the stretch that met the closures is drawn on its own (3b)
+          getColor: [248, 113, 113, 40],
+          getWidth: 1.2,
         })
       );
 
@@ -2098,19 +2123,30 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         },
         getColor: (f) => {
           const dimmed = selectedCallsign && selectedCallsign !== f.callsign;
-          if (selectedCallsign === f.callsign) return [56, 189, 248, 255];
           const alphaScale = dimmed ? 0.25 : 1.0;
           if (viewMode === "static") {
+            if (selectedCallsign === f.callsign) return [56, 189, 248, 255];
             return f.static_status === "BLOCKED"
               ? [239, 68, 68, Math.round(135 * alphaScale)]
               : [16, 185, 129, Math.round(42 * alphaScale)];
           }
-          if (f.daos_status === "REROUTED") return [251, 191, 36, Math.round(180 * alphaScale)];
-          if (f.daos_status === "HELD") return [244, 63, 94, Math.round(180 * alphaScale)];
-          if (f.static_status === "BLOCKED") return [16, 185, 129, Math.round(95 * alphaScale)];
-          return [52, 211, 153, Math.round(32 * alphaScale)];
+          // Per point from here on (one colour per vertex for every route in this layer)
+          if (selectedCallsign === f.callsign) return f.daos_path_4d.map(() => [56, 189, 248, 255] as [number, number, number, number]);
+          // The plan's moves stand out only where the flight is about to fly; the rest of its
+          // hour stays faint, so a dozen moved routes no longer cross the whole scene
+          const [rgb, base, peak]: [[number, number, number], number, number] =
+            f.daos_status === "REROUTED"
+              ? [[251, 191, 36], 60, 200]
+              : f.daos_status === "HELD"
+              ? [[244, 63, 94], 60, 200]
+              : f.static_status === "BLOCKED"
+              ? [[16, 185, 129], 34, 120]
+              : [[52, 211, 153], 26, 26];
+          return routeAlphas(f.daos_path_4d, currentTimeMin, base, peak).map(
+            (a) => [rgb[0], rgb[1], rgb[2], Math.round(a * alphaScale)] as [number, number, number, number]
+          );
         },
-        getWidth: (f) => (selectedCallsign === f.callsign ? 3.5 : f.daos_status === "REROUTED" ? 2.0 : 1.0),
+        getWidth: (f) => (selectedCallsign === f.callsign ? 3.5 : f.daos_status === "REROUTED" ? 1.8 : 1.0),
         onClick: (info) => {
           if (info.object) {
             onSelectCallsign(
@@ -2119,7 +2155,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           }
         },
         updateTriggers: {
-          getColor: [viewMode, selectedCallsign],
+          getColor: [viewMode, selectedCallsign, currentTimeMin],
           getWidth: [selectedCallsign],
           getPath: [viewMode, verticalScale],
         },
@@ -3333,6 +3369,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               getIcon: (d) => d.icon,
               getSize: (d) => d.sizePx,
               getAngle: (d) => d.angle ?? 0,
+              getPixelOffset: (d) => d.offsetPx ?? [0, 0],
               getColor: (d) => d.color,
               parameters: OVERLAY_PARAMS,
             })
@@ -4509,9 +4546,11 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     // viewport (it follows the terrain), from its last frame
     const shown = spaceMode
       ? layers.filter((l) => isSpaceLayerId((l as { id: string }).id))
-      : declutterLabels(
-          climbing ? layers.filter((l) => !isPlanLayerId((l as { id: string }).id)) : layers,
-          overlayViewport(overlayRef.current)
+      : labelsOnTop(
+          declutterLabels(
+            climbing ? layers.filter((l) => !isPlanLayerId((l as { id: string }).id)) : layers,
+            overlayViewport(overlayRef.current)
+          )
         );
     overlayRef.current.setProps({ layers: shown as never[] });
   }, [

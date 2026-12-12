@@ -1,8 +1,8 @@
-# 4D-DAOS — 4D Dynamic Airspace Optimization System
+# STRATA — Dynamic Airspace Optimization System
 
 **Can we keep more airspace operational for longer during rocket anomalies and uncontrolled reentries without compromising aviation safety?**
 
-**4D-DAOS** replaces conventional monolithic, hour-long static NOTAM blocks (`SFC–FL450`) with time-bounded, altitude-stratified 4D hazard volumes (`latitude × longitude × altitude × time`) backed by 3-DOF ballistic physics, split-conformal ML uncertainty quantification, live telemetry feeds, human-in-the-loop ANSP release authority, and Low Earth Orbit (LEO) conjunction screening.
+**STRATA** replaces conventional monolithic, hour-long static NOTAM blocks (`SFC–FL450`) with time-bounded, altitude-stratified 4D hazard volumes (`latitude × longitude × altitude × time`) backed by 3-DOF ballistic physics, split-conformal ML uncertainty quantification, live telemetry feeds, human-in-the-loop ANSP release authority, and Low Earth Orbit (LEO) conjunction screening.
 
 ---
 
@@ -17,7 +17,7 @@ flowchart LR
     DEM["AWS Terrarium 3D DEM"]
   end
 
-  subgraph Core["4D-DAOS Backend Engine (FastAPI)"]
+  subgraph Core["STRATA Backend Engine (FastAPI)"]
     PHYS["3-DOF Ballistic Monte Carlo<br/>2,400 Fragments · Wind Shear"]
     ML["Split-Conformal ML Surrogate<br/>Fast Inference + q̂ Bounds"]
     OPT["4D Airspace & Traffic Optimizer<br/>Step-Climb / Mach / Lateral Detour"]

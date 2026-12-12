@@ -115,7 +115,7 @@ async def _lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="4D-DAOS API",
+    title="STRATA API",
     description="4D Dynamic Airspace Optimization System for rocket anomalies & uncontrolled reentries",
     version="1.0.0",
     lifespan=_lifespan,

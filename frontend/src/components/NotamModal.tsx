@@ -46,7 +46,7 @@ function buildExecutiveBriefMarkdown(
     : "Not screened (Space > Conjunctions screens the next 24 h)";
 
   return [
-    `# 4D-DAOS incident summary`,
+    `# STRATA incident summary`,
     ``,
     `**Scenario:** ${sim.scenario.name}  `,
     `**Affected FIRs:** ${sim.scenario.fir_codes}  `,
@@ -142,7 +142,7 @@ export const NotamModal: React.FC<NotamModalProps> = ({
     pre.style.padding = "28px";
     pre.style.color = "#111827";
     pre.textContent = briefMarkdown;
-    win.document.title = "4D-DAOS Executive Brief";
+    win.document.title = "STRATA Executive Brief";
     win.document.body.appendChild(pre);
     win.focus();
     win.print();

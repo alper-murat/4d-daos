@@ -103,7 +103,8 @@ export function windFlowFrame(
   }
   const hx = Math.max(260, Math.min(900, ex + 140));
   const hy = Math.max(200, Math.min(700, ey + 120));
-  const count = Math.max(16, Math.min(56, Math.round((4 * hx * hy) / 9000)));
+  // Sparse enough to read as flow, not texture: about one streak per 12,000 km² a sheet
+  const count = Math.max(14, Math.min(40, Math.round((4 * hx * hy) / 12000)));
   const toLonLat = (x: number, y: number): [number, number] => [lon0 + x / kx, lat0 + y / 111.2];
 
   LEVELS_M.forEach((altM, li) => {
@@ -128,7 +129,10 @@ export function windFlowFrame(
       const hyk = wrap(y0 + dy * shiftKm * pace, hy);
       // Fade in and out at the edges of the area, where streaks wrap around
       const edge = Math.max(0, Math.min(1, (hx - Math.abs(hxk)) / 70, (hy - Math.abs(hyk)) / 70));
-      if (edge <= 0.02) continue;
+      // And with distance from the middle, where the debris falls: full there, gone by the rim
+      const r = Math.min(1, Math.max(0, (Math.hypot(hxk / hx, hyk / hy) - 0.6) / 0.45));
+      const focus = 1 - r * r * (3 - 2 * r);
+      if (edge * focus <= 0.02) continue;
       for (let i = 0; i < SEGMENT_ALPHA.length; i++) {
         const a0 = (lenKm * i) / SEGMENT_ALPHA.length;
         const a1 = (lenKm * (i + 1)) / SEGMENT_ALPHA.length;
@@ -139,7 +143,7 @@ export function windFlowFrame(
             [lonA, latA, z],
             [lonB, latB, z],
           ],
-          color: [rgb[0], rgb[1], rgb[2], alpha * edge * SEGMENT_ALPHA[i]],
+          color: [rgb[0], rgb[1], rgb[2], alpha * edge * focus * SEGMENT_ALPHA[i]],
         });
       }
     }
